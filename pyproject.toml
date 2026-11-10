@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "read-write-edit-tools"
+version = "0.1.0"
+description = "Fast hex-line-numbered file read, write, and edit CLI"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/llaa33219/read-write-edit-tools"
+Repository = "https://github.com/llaa33219/read-write-edit-tools"
+Issues = "https://github.com/llaa33219/read-write-edit-tools/issues"
+
+[project.scripts]
+rwe = "rwe.cli:main"
+read-write-edit-tools = "rwe.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["rwe*"]
