@@ -920,6 +920,14 @@ To understand blank lines, remember these parser rules:
 Emptying a line is not deleting it: `02:` leaves an empty line in place,
 while `02-` removes the line entirely. See [Deleting lines](#deleting-lines).
 
+Emptying every line still leaves one blank line per address, so the file
+does not become 0 bytes: applying `01:` and `02:` to a two-line file
+holding `a` and `b` yields exactly `\n\n` (2 bytes). The command still
+reports success (`Edited ...`), so this can silently look like the file
+was cleared. To truly empty a file to 0 bytes, delete every line with
+[delete blocks](#deleting-lines) (`01-` and `02-`), or remove the file
+and recreate it with `write ''`.
+
 ### Escaping a content line that looks like a header
 
 Suppose original line `01` should become:

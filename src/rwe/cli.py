@@ -202,6 +202,11 @@ def _unescape_content_line(line):
         rest = line[1:]
         if _edit_header(rest) is not None or _delete_header(rest) is not None:
             return rest
+        inner = rest.lstrip("\\")
+        if inner != rest and (
+            _edit_header(inner) is not None or _delete_header(inner) is not None
+        ):
+            return rest
     return line
 
 
@@ -265,13 +270,12 @@ def _edit_command(path, spec):
 
     try:
         original_stat = os.stat(target)
+        if not stat.S_ISREG(original_stat.st_mode):
+            raise RweError(f"not a regular file: {_display_path(path)!r}")
         with open(target, "rb") as source:
             lines = source.readlines()
     except OSError as exc:
         raise RweError(f"cannot edit {_display_path(path)!r}: {exc}") from exc
-
-    if not stat.S_ISREG(original_stat.st_mode):
-        raise RweError(f"not a regular file: {_display_path(path)!r}")
 
     for number, raw_line in enumerate(lines, 1):
         content, _ = _split_ending(raw_line)
@@ -336,10 +340,11 @@ def _edit_command(path, spec):
         descriptor, temporary_path = tempfile.mkstemp(
             dir=directory, prefix=f".{basename}.", suffix=".rwe-tmp"
         )
-        os.fchmod(descriptor, stat.S_IMODE(original_stat.st_mode))
         with os.fdopen(descriptor, "wb") as destination:
             descriptor = None
             destination.writelines(lines)
+            destination.flush()
+            os.fchmod(destination.fileno(), stat.S_IMODE(original_stat.st_mode))
         os.replace(temporary_path, target)
         temporary_path = None
     except OSError as exc:

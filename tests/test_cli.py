@@ -416,6 +416,56 @@ class EditTests(CliTestCase):
                 self.assertEqual(self.run_main("edit", str(path), spec)[0], 1)
                 self.assertEqual(path.read_bytes(), b"a\nb\n")
 
+    def test_edit_rejects_fifo_without_hanging(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("os.mkfifo unavailable")
+        fifo = self.root / "pipe"
+        os.mkfifo(fifo)
+        code, stdout, stderr = self.run_main("edit", str(fifo), "01: x")
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("not a regular file", stderr)
+
+    def test_edit_rejects_non_regular_before_reading(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("os.mkfifo unavailable")
+        fifo = self.root / "pipe"
+        os.mkfifo(fifo)
+        code, _, stderr = self.run_main("edit", str(fifo), "01: x")
+        self.assertEqual(code, 1)
+        self.assertIn("not a regular file", stderr)
+        code, _, stderr = self.run_main("edit", str(self.root), "01: x")
+        self.assertEqual(code, 1)
+        self.assertIn("not a regular file", stderr)
+
+    def test_edit_preserves_setuid_setgid_bits(self):
+        path = self.write_file("lines.txt", "a\nb\n")
+        path.chmod(0o6755)
+        if stat.S_IMODE(path.stat().st_mode) != 0o6755:
+            self.skipTest("filesystem stripped setuid/setgid bits")
+        self.assertEqual(self.run_main("edit", str(path), "02: changed")[0], 0)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o6755)
+        self.assertEqual(path.read_bytes(), b"a\nchanged\n")
+
+    def test_edit_double_backslash_escape_keeps_one(self):
+        path = self.write_file("lines.txt", b"a\n", binary=True)
+        spec = "01: top\n\\\\dead: literal"
+        self.assertEqual(self.run_main("edit", str(path), spec)[0], 0)
+        self.assertEqual(path.read_bytes(), b"top\n\\dead: literal\n")
+
+    def test_edit_triple_backslash_peels_one(self):
+        path = self.write_file("lines.txt", b"a\n", binary=True)
+        spec = "01: top\n\\\\\\dead: literal"
+        self.assertEqual(self.run_main("edit", str(path), spec)[0], 0)
+        b = path.read_bytes()
+        self.assertEqual(b, b"top\n\\\\dead: literal\n")
+
+    def test_edit_unrelated_backslashes_unchanged(self):
+        path = self.write_file("lines.txt", b"a\n", binary=True)
+        spec = "01: top\nX:\\path\\file"
+        self.assertEqual(self.run_main("edit", str(path), spec)[0], 0)
+        self.assertEqual(path.read_bytes(), b"top\nX:\\path\\file\n")
+
 
 class InterfaceTests(CliTestCase):
     def test_help_version_and_usage_errors(self):
