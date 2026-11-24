@@ -9,6 +9,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+from rwe import __version__
 from rwe.cli import MAX_READ_LINES, main
 
 
@@ -216,212 +217,209 @@ class WriteTests(CliTestCase):
 
 
 class EditTests(CliTestCase):
-    def test_edit_multiple_original_addresses_and_multiline_replacement(self):
-        original = [f"line-{number}" for number in range(1, 184)]
-        path = self.write_file("lines.txt", "\n".join(original) + "\n")
-        spec = "01: new-first\nnew-second\n02:new-line-two\nb7: new-last"
-        code, stdout, stderr = self.run_main("edit", str(path), spec)
-        expected = (
-            ["new-first", "new-second", "new-line-two"]
-            + original[2:182]
-            + ["new-last"]
-        )
-        self.assertEqual(code, 0)
-        self.assertEqual(path.read_text(encoding="utf-8"), "\n".join(expected) + "\n")
-        self.assertIn("3 original line addresses", stdout)
-        self.assertEqual(stderr, "")
-
-    def test_edit_empty_replacement_and_blank_content_line(self):
-        path = self.write_file("lines.txt", "a\nb\nc\nd\n")
-        code, _, _ = self.run_main("edit", str(path), "01:\n03: replacement\n\n")
-        self.assertEqual(code, 0)
-        self.assertEqual(path.read_bytes(), b"\nb\nreplacement\n\nd\n")
-
-    def test_edit_duplicate_address_rejected_without_changes(self):
-        path = self.write_file("lines.txt", "a\nb\n")
-        code, _, stderr = self.run_main("edit", str(path), "01: first\n01: second")
-        self.assertEqual(code, 1)
-        self.assertIn("duplicate edit address", stderr)
-        self.assertEqual(path.read_bytes(), b"a\nb\n")
-
-    def test_edit_out_of_range_rejects_entire_operation(self):
-        path = self.write_file("lines.txt", "a\nb\n")
-        code, _, stderr = self.run_main("edit", str(path), "01: valid\n03: invalid")
-        self.assertEqual(code, 1)
-        self.assertIn("outside the file", stderr)
-        self.assertEqual(path.read_bytes(), b"a\nb\n")
-
-    def test_edit_escaped_header_is_literal_content(self):
-        path = self.write_file("lines.txt", "a\nb\n")
-        spec = "01: first\n\\dead: literal\n02: second"
-        self.assertEqual(self.run_main("edit", str(path), spec)[0], 0)
-        self.assertEqual(path.read_bytes(), b"first\ndead: literal\nsecond\n")
-
-    def test_edit_reads_spec_from_standard_input(self):
-        path = self.write_file("lines.txt", "a\nb\nc\n")
-        code, _, _ = self.run_main(
-            "edit", str(path), "-", stdin="01: first\n03: third\n"
-        )
-        self.assertEqual(code, 0)
-        self.assertEqual(path.read_bytes(), b"first\nb\nthird\n")
-
-    def test_edit_preserves_crlf_and_final_newline_state(self):
-        path = self.write_file("crlf.txt", b"a\r\nb\r\nc", binary=True)
-        self.assertEqual(self.run_main("edit", str(path), "01: x\ny\n03: z")[0], 0)
-        self.assertEqual(path.read_bytes(), b"x\r\ny\r\nb\r\nz")
-
-    def test_single_line_edit_preserves_missing_final_newline(self):
-        path = self.write_file("lines.txt", b"a\nb", binary=True)
-        self.assertEqual(self.run_main("edit", str(path), "02: changed")[0], 0)
-        self.assertEqual(path.read_bytes(), b"a\nchanged")
-
-    def test_edit_preserves_permissions_and_leaves_no_temp_file(self):
-        path = self.write_file("lines.txt", "a\nb\n")
-        path.chmod(0o640)
-        before = set(self.root.iterdir())
-        self.assertEqual(self.run_main("edit", str(path), "02: changed")[0], 0)
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
-        self.assertEqual(set(self.root.iterdir()), before)
-
-    def test_edit_through_symlink_updates_target_not_link(self):
-        if not hasattr(os, "symlink"):
-            self.skipTest("symlinks unavailable")
-        target = self.write_file("target.txt", "a\nb\n")
-        link = self.root / "link.txt"
-        link.symlink_to(target.name)
-        self.assertEqual(self.run_main("edit", str(link), "02: changed")[0], 0)
-        self.assertTrue(link.is_symlink())
-        self.assertEqual(target.read_bytes(), b"a\nchanged\n")
-
-    def test_edit_rejects_non_utf8_file_without_changes(self):
-        original = b"ok\n\xff\n"
-        path = self.write_file("binary.txt", original, binary=True)
-        code, _, stderr = self.run_main("edit", str(path), "01: changed")
-        self.assertEqual(code, 1)
-        self.assertIn("UTF-8", stderr)
-        self.assertEqual(path.read_bytes(), original)
-
-    def test_edit_replace_failure_preserves_original_and_cleans_temp(self):
-        original = b"a\nb\n"
-        path = self.write_file("lines.txt", original, binary=True)
-        with patch("rwe.cli.os.replace", side_effect=OSError("injected failure")):
-            code, _, stderr = self.run_main("edit", str(path), "01: changed")
-        self.assertEqual(code, 1)
-        self.assertIn("injected failure", stderr)
-        self.assertEqual(path.read_bytes(), original)
-        self.assertEqual(set(self.root.iterdir()), {path})
-
-    def test_edit_deletes_middle_line(self):
+    def test_edit_replaces_middle_line(self):
         path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
-        code, _, stderr = self.run_main("edit", str(path), "02-")
+        code, stdout, stderr = self.run_main("edit", str(path), "02: b", "X")
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertIn("1 original line addresses", stdout)
+        self.assertEqual(path.read_bytes(), b"a\nX\nc\n")
+
+    def test_edit_shrinks_three_lines_to_two(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
+        code, _, _ = self.run_main(
+            "edit", str(path), "01: a\n02: b\n03: c", "x\ny"
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(path.read_bytes(), b"x\ny\n")
+
+    def test_edit_expands_two_lines_to_five(self):
+        path = self.write_file("lines.txt", b"a\nb\n", binary=True)
+        code, stdout, _ = self.run_main(
+            "edit", str(path), "01: a\n02: b", "1\n2\n3\n4\n5"
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("2 original line addresses", stdout)
+        self.assertEqual(path.read_bytes(), b"1\n2\n3\n4\n5\n")
+
+    def test_edit_delete_single_line(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
+        code, _, stderr = self.run_main("edit", str(path), "02: b", "")
         self.assertEqual((code, stderr), (0, ""))
         self.assertEqual(path.read_bytes(), b"a\nc\n")
 
-    def test_edit_deletes_last_line_with_final_newline(self):
-        path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
-        self.assertEqual(self.run_main("edit", str(path), "03-")[0], 0)
-        self.assertEqual(path.read_bytes(), b"a\nb\n")
-
-    def test_edit_deletes_last_line_without_final_newline(self):
-        path = self.write_file("lines.txt", b"a\nb\nc", binary=True)
-        self.assertEqual(self.run_main("edit", str(path), "03-")[0], 0)
-        self.assertEqual(path.read_bytes(), b"a\nb")
-
-    def test_edit_deletes_single_line_file_to_empty(self):
-        terminated = self.write_file("one.txt", b"a\n", binary=True)
-        self.assertEqual(self.run_main("edit", str(terminated), "01-")[0], 0)
-        self.assertEqual(terminated.read_bytes(), b"")
-        unterminated = self.write_file("bare.txt", b"a", binary=True)
-        self.assertEqual(self.run_main("edit", str(unterminated), "01-")[0], 0)
-        self.assertEqual(unterminated.read_bytes(), b"")
-
-    def test_edit_deletes_every_line(self):
+    def test_edit_delete_all_lines(self):
         path = self.write_file("lines.txt", b"a\nb\n", binary=True)
-        code, _, stderr = self.run_main("edit", str(path), "01-\n02-")
+        code, _, stderr = self.run_main("edit", str(path), "01: a\n02: b", "")
         self.assertEqual((code, stderr), (0, ""))
         self.assertEqual(path.read_bytes(), b"")
 
-    def test_edit_mixes_deletion_and_replacement(self):
-        path = self.write_file("lines.txt", b"a\nb\nc\nd\n", binary=True)
-        code, stdout, stderr = self.run_main("edit", str(path), "02-\n04: X")
+    def test_edit_new_single_blank_line(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
+        code, _, stderr = self.run_main("edit", str(path), "02: b", "\n")
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(path.read_bytes(), b"a\n\nc\n")
+
+    def test_edit_new_two_blank_lines(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
+        self.assertEqual(self.run_main("edit", str(path), "02: b", "\n\n")[0], 0)
+        self.assertEqual(path.read_bytes(), b"a\n\n\nc\n")
+
+    def test_edit_new_trailing_newline_is_terminator(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
+        self.assertEqual(self.run_main("edit", str(path), "02: b", "X\n")[0], 0)
+        self.assertEqual(path.read_bytes(), b"a\nX\nc\n")
+
+    def test_edit_non_contiguous_replacement(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
+        code, stdout, stderr = self.run_main(
+            "edit", str(path), "01: a\n03: c", "x\ny"
+        )
         self.assertEqual((code, stderr), (0, ""))
         self.assertIn("2 original line addresses", stdout)
-        self.assertEqual(path.read_bytes(), b"a\nc\nX\n")
+        self.assertEqual(path.read_bytes(), b"x\ny\nb\n")
 
-    def test_edit_delete_preserves_crlf(self):
-        path = self.write_file("crlf.txt", b"a\r\nb\r\nc\r\n", binary=True)
-        self.assertEqual(self.run_main("edit", str(path), "02-")[0], 0)
-        self.assertEqual(path.read_bytes(), b"a\r\nc\r\n")
-
-    def test_edit_delete_last_unterminated_crlf_line(self):
-        path = self.write_file("crlf.txt", b"a\r\nb\r\nc", binary=True)
-        self.assertEqual(self.run_main("edit", str(path), "03-")[0], 0)
-        self.assertEqual(path.read_bytes(), b"a\r\nb")
-
-    def test_edit_delete_duplicate_address_across_forms_rejected(self):
-        path = self.write_file("lines.txt", b"a\nb\n", binary=True)
-        code, _, stderr = self.run_main("edit", str(path), "02: x\n02-")
-        self.assertEqual(code, 1)
-        self.assertIn("duplicate edit address", stderr)
-        self.assertEqual(path.read_bytes(), b"a\nb\n")
-
-    def test_edit_delete_rejects_same_line_content(self):
-        path = self.write_file("lines.txt", b"a\nb\n", binary=True)
-        code, _, stderr = self.run_main("edit", str(path), "02- foo")
-        self.assertEqual(code, 1)
-        self.assertIn("delete block cannot have content", stderr)
-        self.assertEqual(path.read_bytes(), b"a\nb\n")
-
-    def test_edit_delete_rejects_continuation_content(self):
-        path = self.write_file("lines.txt", b"a\nb\n", binary=True)
-        code, _, stderr = self.run_main("edit", str(path), "02-\nfoo")
-        self.assertEqual(code, 1)
-        self.assertIn("delete block cannot have content", stderr)
-        self.assertEqual(path.read_bytes(), b"a\nb\n")
-
-    def test_edit_delete_out_of_range_rejects_entire_operation(self):
+    def test_edit_non_contiguous_deletion(self):
         path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
-        code, _, stderr = self.run_main("edit", str(path), "09-")
-        self.assertEqual(code, 1)
-        self.assertIn("outside the file", stderr)
-        self.assertEqual(path.read_bytes(), b"a\nb\nc\n")
-
-    def test_edit_escaped_delete_header_is_literal_content(self):
-        path = self.write_file("lines.txt", b"a\n", binary=True)
-        code, _, stderr = self.run_main("edit", str(path), "01: top\n\\02- literal")
+        code, _, stderr = self.run_main("edit", str(path), "01: a\n03: c", "")
         self.assertEqual((code, stderr), (0, ""))
-        self.assertEqual(path.read_bytes(), b"top\n02- literal\n")
+        self.assertEqual(path.read_bytes(), b"b\n")
 
-    def test_edit_delete_block_order_does_not_matter(self):
+    def test_edit_non_contiguous_four_line_file(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\nd\n", binary=True)
+        self.assertEqual(
+            self.run_main("edit", str(path), "01: a\n04: d", "X")[0], 0
+        )
+        self.assertEqual(path.read_bytes(), b"X\nb\nc\n")
+
+    def test_edit_old_line_order_is_irrelevant(self):
         first = self.write_file("first.txt", b"a\nb\nc\n", binary=True)
         second = self.write_file("second.txt", b"a\nb\nc\n", binary=True)
-        self.assertEqual(self.run_main("edit", str(first), "03-\n01-")[0], 0)
-        self.assertEqual(self.run_main("edit", str(second), "01-\n03-")[0], 0)
+        self.assertEqual(
+            self.run_main("edit", str(first), "03: c\n01: a", "x\ny")[0], 0
+        )
+        self.assertEqual(
+            self.run_main("edit", str(second), "01: a\n03: c", "x\ny")[0], 0
+        )
         self.assertEqual(first.read_bytes(), second.read_bytes())
-        self.assertEqual(first.read_bytes(), b"b\n")
+        self.assertEqual(first.read_bytes(), b"x\ny\nb\n")
 
-    def test_edit_delete_preserves_permissions_and_leaves_no_temp_file(self):
-        path = self.write_file("lines.txt", "a\nb\n")
-        path.chmod(0o640)
-        before = set(self.root.iterdir())
-        self.assertEqual(self.run_main("edit", str(path), "02-")[0], 0)
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
-        self.assertEqual(path.read_bytes(), b"a\n")
-        self.assertEqual(set(self.root.iterdir()), before)
+    def test_edit_content_mismatch_rejects_whole_operation(self):
+        original = b"a\nb\nc\n"
+        path = self.write_file("lines.txt", original, binary=True)
+        code, stdout, stderr = self.run_main("edit", str(path), "02: WRONG", "X")
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("does not match the given original content", stderr)
+        self.assertIn("file left unchanged", stderr)
+        self.assertEqual(path.read_bytes(), original)
 
-    def test_edit_rejects_malformed_specs(self):
-        path = self.write_file("lines.txt", "a\nb\n")
-        for spec in ("plain text", "preamble\n01: value", "00: zero", "01: x\n01: y"):
-            with self.subTest(spec=spec):
-                self.assertEqual(self.run_main("edit", str(path), spec)[0], 1)
+    def test_edit_content_mismatch_among_non_contiguous(self):
+        original = b"a\nb\nc\nd\n"
+        path = self.write_file("lines.txt", original, binary=True)
+        code, _, stderr = self.run_main(
+            "edit", str(path), "01: a\n03: nope\n04: d", "X"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("line 3 does not match", stderr)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_edit_old_plain_continuation_line_rejected(self):
+        original = b"a\nb\n"
+        path = self.write_file("lines.txt", original, binary=True)
+        code, _, stderr = self.run_main("edit", str(path), "01: a\nplain", "X")
+        self.assertEqual(code, 1)
+        self.assertIn("expected 'HEX: original content'", stderr)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_edit_old_trailing_newline_tolerated(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
+        code, _, stderr = self.run_main("edit", str(path), "02: b\n", "X")
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(path.read_bytes(), b"a\nX\nc\n")
+
+    def test_edit_old_strips_exactly_one_space_after_colon(self):
+        original = b"a\nb\nc\n"
+        path = self.write_file("lines.txt", original, binary=True)
+        code, _, stderr = self.run_main("edit", str(path), "02:  b", "X")
+        self.assertEqual(code, 1)
+        self.assertIn("file left unchanged", stderr)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_edit_old_without_space_after_colon(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
+        code, _, stderr = self.run_main("edit", str(path), "02:b", "X")
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(path.read_bytes(), b"a\nX\nc\n")
+
+    def test_edit_preserves_crlf(self):
+        path = self.write_file("crlf.txt", b"a\r\nb\r\nc\r\n", binary=True)
+        code, _, stderr = self.run_main("edit", str(path), "02: b", "X")
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(path.read_bytes(), b"a\r\nX\r\nc\r\n")
+
+    def test_edit_unterminated_last_line_delete(self):
+        path = self.write_file("lines.txt", b"a\nb\nc", binary=True)
+        self.assertEqual(self.run_main("edit", str(path), "03: c", "")[0], 0)
+        self.assertEqual(path.read_bytes(), b"a\nb")
+
+    def test_edit_unterminated_delete_all_but_first(self):
+        path = self.write_file("lines.txt", b"a\nb", binary=True)
+        self.assertEqual(self.run_main("edit", str(path), "02: b", "")[0], 0)
+        self.assertEqual(path.read_bytes(), b"a")
+
+    def test_edit_reads_old_from_standard_input(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
+        code, _, stderr = self.run_main(
+            "edit", str(path), "-", "X", stdin="02: b\n"
+        )
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(path.read_bytes(), b"a\nX\nc\n")
+
+    def test_edit_reads_new_from_standard_input(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
+        code, _, stderr = self.run_main(
+            "edit", str(path), "02: b", "-", stdin="X\n"
+        )
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(path.read_bytes(), b"a\nX\nc\n")
+
+    def test_edit_rejects_both_dashes(self):
+        original = b"a\nb\n"
+        path = self.write_file("lines.txt", original, binary=True)
+        code, _, stderr = self.run_main("edit", str(path), "-", "-")
+        self.assertEqual(code, 1)
+        self.assertIn("only one of OLD and NEW", stderr)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_edit_rejects_invalid_addresses(self):
+        path = self.write_file("lines.txt", b"a\nb\n", binary=True)
+        cases = (
+            ("01: a\n1: a", "duplicate edit address"),
+            ("zz: x", "expected 'HEX: original content'"),
+            ("00: x", "1-based"),
+            ("09: x", "outside the file"),
+            ("", "no edit addresses given"),
+        )
+        for old_spec, message in cases:
+            with self.subTest(old_spec=old_spec):
+                code, _, stderr = self.run_main("edit", str(path), old_spec, "X")
+                self.assertEqual(code, 1)
+                self.assertIn(message, stderr)
                 self.assertEqual(path.read_bytes(), b"a\nb\n")
+
+    def test_edit_rejects_empty_target_file(self):
+        path = self.write_file("empty.txt", b"", binary=True)
+        code, _, stderr = self.run_main("edit", str(path), "01: x", "X")
+        self.assertEqual(code, 1)
+        self.assertIn("outside the file", stderr)
+        self.assertEqual(path.read_bytes(), b"")
 
     def test_edit_rejects_fifo_without_hanging(self):
         if not hasattr(os, "mkfifo"):
             self.skipTest("os.mkfifo unavailable")
         fifo = self.root / "pipe"
         os.mkfifo(fifo)
-        code, stdout, stderr = self.run_main("edit", str(fifo), "01: x")
+        code, stdout, stderr = self.run_main("edit", str(fifo), "01: x", "X")
         self.assertEqual(code, 1)
         self.assertEqual(stdout, "")
         self.assertIn("not a regular file", stderr)
@@ -431,40 +429,58 @@ class EditTests(CliTestCase):
             self.skipTest("os.mkfifo unavailable")
         fifo = self.root / "pipe"
         os.mkfifo(fifo)
-        code, _, stderr = self.run_main("edit", str(fifo), "01: x")
+        code, _, stderr = self.run_main("edit", str(fifo), "01: x", "X")
         self.assertEqual(code, 1)
         self.assertIn("not a regular file", stderr)
-        code, _, stderr = self.run_main("edit", str(self.root), "01: x")
+        code, _, stderr = self.run_main("edit", str(self.root), "01: x", "X")
         self.assertEqual(code, 1)
         self.assertIn("not a regular file", stderr)
 
+    def test_edit_preserves_permissions_and_leaves_no_temp_file(self):
+        path = self.write_file("lines.txt", b"a\nb\n", binary=True)
+        path.chmod(0o640)
+        before = set(self.root.iterdir())
+        self.assertEqual(self.run_main("edit", str(path), "02: b", "X")[0], 0)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+        self.assertEqual(path.read_bytes(), b"a\nX\n")
+        self.assertEqual(set(self.root.iterdir()), before)
+
     def test_edit_preserves_setuid_setgid_bits(self):
-        path = self.write_file("lines.txt", "a\nb\n")
+        path = self.write_file("lines.txt", b"a\nb\n", binary=True)
         path.chmod(0o6755)
         if stat.S_IMODE(path.stat().st_mode) != 0o6755:
             self.skipTest("filesystem stripped setuid/setgid bits")
-        self.assertEqual(self.run_main("edit", str(path), "02: changed")[0], 0)
+        self.assertEqual(self.run_main("edit", str(path), "02: b", "X")[0], 0)
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o6755)
-        self.assertEqual(path.read_bytes(), b"a\nchanged\n")
+        self.assertEqual(path.read_bytes(), b"a\nX\n")
 
-    def test_edit_double_backslash_escape_keeps_one(self):
-        path = self.write_file("lines.txt", b"a\n", binary=True)
-        spec = "01: top\n\\\\dead: literal"
-        self.assertEqual(self.run_main("edit", str(path), spec)[0], 0)
-        self.assertEqual(path.read_bytes(), b"top\n\\dead: literal\n")
+    def test_edit_through_symlink_updates_target_not_link(self):
+        if not hasattr(os, "symlink"):
+            self.skipTest("symlinks unavailable")
+        target = self.write_file("target.txt", b"a\nb\n", binary=True)
+        link = self.root / "link.txt"
+        link.symlink_to(target.name)
+        self.assertEqual(self.run_main("edit", str(link), "02: b", "X")[0], 0)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(target.read_bytes(), b"a\nX\n")
 
-    def test_edit_triple_backslash_peels_one(self):
-        path = self.write_file("lines.txt", b"a\n", binary=True)
-        spec = "01: top\n\\\\\\dead: literal"
-        self.assertEqual(self.run_main("edit", str(path), spec)[0], 0)
-        b = path.read_bytes()
-        self.assertEqual(b, b"top\n\\\\dead: literal\n")
+    def test_edit_rejects_non_utf8_file_without_changes(self):
+        original = b"ok\n\xff\n"
+        path = self.write_file("binary.txt", original, binary=True)
+        code, _, stderr = self.run_main("edit", str(path), "01: changed", "X")
+        self.assertEqual(code, 1)
+        self.assertIn("UTF-8", stderr)
+        self.assertEqual(path.read_bytes(), original)
 
-    def test_edit_unrelated_backslashes_unchanged(self):
-        path = self.write_file("lines.txt", b"a\n", binary=True)
-        spec = "01: top\nX:\\path\\file"
-        self.assertEqual(self.run_main("edit", str(path), spec)[0], 0)
-        self.assertEqual(path.read_bytes(), b"top\nX:\\path\\file\n")
+    def test_edit_replace_failure_preserves_original_and_cleans_temp(self):
+        original = b"a\nb\n"
+        path = self.write_file("lines.txt", original, binary=True)
+        with patch("rwe.cli.os.replace", side_effect=OSError("injected failure")):
+            code, _, stderr = self.run_main("edit", str(path), "01: a", "X")
+        self.assertEqual(code, 1)
+        self.assertIn("injected failure", stderr)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(set(self.root.iterdir()), {path})
 
 
 class InterfaceTests(CliTestCase):
@@ -472,12 +488,16 @@ class InterfaceTests(CliTestCase):
         code, stdout, stderr = self.run_main("--help")
         self.assertEqual((code, stderr), (0, ""))
         self.assertIn("rwe read", stdout)
-        self.assertEqual(self.run_main("--version"), (0, "0.1.0\n", ""))
+        self.assertEqual(self.run_main("--version"), (0, __version__ + "\n", ""))
         self.assertEqual(self.run_main()[0], 2)
         self.assertEqual(self.run_main("unknown")[0], 2)
         self.assertEqual(self.run_main("read")[0], 2)
         self.assertEqual(self.run_main("write", "only-file")[0], 2)
         self.assertEqual(self.run_main("edit", "only-file")[0], 2)
+        self.assertEqual(self.run_main("edit", "file", "old")[0], 2)
+        self.assertEqual(
+            self.run_main("edit", "file", "old", "new", "extra")[0], 2
+        )
         self.assertEqual(self.run_main("read", "--help")[0], 0)
 
     def test_real_python_module_cli_round_trip(self):
@@ -497,7 +517,9 @@ class InterfaceTests(CliTestCase):
 
         result = invoke("write", path, "one\ntwo\nthree")
         self.assertEqual(result.returncode, 0, result.stderr)
-        result = invoke("edit", path, "01: ONE\n03: THREE")
+        result = invoke("edit", path, "01: one", "ONE")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = invoke("edit", path, "03: three", "THREE")
         self.assertEqual(result.returncode, 0, result.stderr)
         result = invoke("read", path)
         self.assertEqual(result.returncode, 0, result.stderr)

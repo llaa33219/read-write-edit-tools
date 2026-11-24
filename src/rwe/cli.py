@@ -9,13 +9,12 @@ from . import __version__
 MAX_READ_LINES = 1000
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 _READ_CHUNK_SIZE = 1024 * 1024
-_DELETE = object()
 
 USAGE = """\
 Usage:
   rwe read FILE [RANGE]
   rwe write FILE CONTENT
-  rwe edit FILE EDITS
+  rwe edit FILE OLD NEW
 
 Ranges (hexadecimal, inclusive):
   b7          Only line b7
@@ -23,15 +22,14 @@ Ranges (hexadecimal, inclusive):
   01:         Line 01 through end of file
   :64         Beginning through line 64
 
-Edits (one quoted argument):
-  01: Replacement for original line 01
-  Additional lines in the same replacement
-  b7: Replacement for original line b7
-  02-         Delete original line 02 (removes the line entirely)
-  A delete block ('HEX-') takes no content: nothing after the '-' and no continuation lines.
+Edits:
+  OLD: 'HEX: original content' lines copied from read; content must match exactly.
+  NEW: replacement lines, no prefixes. '' deletes; '\\n' is one blank line.
+  All addressed lines are removed and NEW is inserted at the lowest address.
+  One of OLD/NEW may be '-' to read it from standard input.
 
 Every edit address refers to the original file, before any edits are applied.
-Use '-' as CONTENT or EDITS to read it from standard input.
+Use '-' as CONTENT to read it from standard input.
 Line addresses are 1-based hexadecimal. Read prints at most 1000 lines.
 """
 
@@ -173,82 +171,39 @@ def _write_command(path, content):
     return 0
 
 
-def _edit_header(line):
-    address, separator, content = line.partition(":")
-    if (
-        not separator
-        or not address
-        or any(character not in _HEX_DIGITS for character in address)
-    ):
-        return None
-    if content.startswith((" ", "\t")):
-        content = content[1:]
-    return address, content
-
-
-def _delete_header(line):
-    address, separator, rest = line.partition("-")
-    if (
-        not separator
-        or not address
-        or any(character not in _HEX_DIGITS for character in address)
-    ):
-        return None
-    return address, rest
-
-
-def _unescape_content_line(line):
-    if line.startswith("\\"):
-        rest = line[1:]
-        if _edit_header(rest) is not None or _delete_header(rest) is not None:
-            return rest
-        inner = rest.lstrip("\\")
-        if inner != rest and (
-            _edit_header(inner) is not None or _delete_header(inner) is not None
-        ):
-            return rest
-    return line
-
-
-def _parse_edits(spec):
+def _parse_old(spec):
     spec = spec.replace("\r\n", "\n").replace("\r", "\n")
-    lines = spec.split("\n")
-    trailing_newline = spec.endswith("\n")
-    last_index = len(lines) - 1
+    if spec.endswith("\n"):
+        spec = spec[:-1]
+    if spec == "":
+        raise RweError(
+            "no edit addresses given (example: '01: original line')"
+        )
     edits = {}
-    current = None
-    for index, line in enumerate(lines):
-        delete = _delete_header(line)
-        header = _edit_header(line)
-        if delete is not None:
-            address_text, rest = delete
-            if rest:
-                raise RweError(f"delete block cannot have content: {line!r}")
-            address = _parse_hex(address_text)
-            if address in edits:
-                raise RweError(f"duplicate edit address: {address:x}")
-            edits[address] = _DELETE
-            current = _DELETE
-        elif header is not None:
-            address_text, content = header
-            address = _parse_hex(address_text)
-            if address in edits:
-                raise RweError(f"duplicate edit address: {address:x}")
-            current = [content]
-            edits[address] = current
-        elif current is _DELETE:
-            if not (trailing_newline and index == last_index and line == ""):
-                raise RweError("delete block cannot have content")
-        elif current is None:
-            if line.strip():
-                raise RweError("content is not allowed before the first edit block")
-        else:
-            current.append(_unescape_content_line(line))
-    if not edits:
-        raise RweError("no edit blocks found (example: '01: replacement')")
-    if trailing_newline and current is not None and current is not _DELETE:
-        current.pop()
+    for line in spec.split("\n"):
+        address_text, separator, content = line.partition(":")
+        if (
+            not separator
+            or not address_text
+            or any(character not in _HEX_DIGITS for character in address_text)
+        ):
+            raise RweError(f"expected 'HEX: original content', got: {line!r}")
+        address = _parse_hex(address_text)
+        if address in edits:
+            raise RweError(f"duplicate edit address: {address:x}")
+        if content.startswith((" ", "\t")):
+            content = content[1:]
+        edits[address] = content
     return edits
+
+
+def _parse_new(spec):
+    spec = spec.replace("\r\n", "\n").replace("\r", "\n")
+    if spec == "":
+        return []
+    if spec.endswith("\n"):
+        spec = spec[:-1]
+    return spec.split("\n")
 
 
 def _split_ending(raw_line):
@@ -259,13 +214,25 @@ def _split_ending(raw_line):
     return raw_line, b""
 
 
-def _edit_command(path, spec):
-    if spec == "-":
+def _edit_command(path, old_spec, new_spec):
+    if old_spec == "-" and new_spec == "-":
+        raise RweError("only one of OLD and NEW may be '-' (stdin)")
+    if old_spec == "-":
         try:
-            spec = _stdin_bytes().decode("utf-8")
+            old_spec = _stdin_bytes().decode("utf-8")
         except UnicodeDecodeError as exc:
-            raise RweError(f"standard input is not valid UTF-8: {exc}") from exc
-    edits = _parse_edits(spec)
+            raise RweError(
+                f"OLD from standard input is not valid UTF-8: {exc}"
+            ) from exc
+    elif new_spec == "-":
+        try:
+            new_spec = _stdin_bytes().decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise RweError(
+                f"NEW from standard input is not valid UTF-8: {exc}"
+            ) from exc
+    old = _parse_old(old_spec)
+    new_lines = _parse_new(new_spec)
     target = os.path.realpath(path)
 
     try:
@@ -286,7 +253,7 @@ def _edit_command(path, spec):
                 f"line {number:x} is not valid UTF-8; file left unchanged: {exc}"
             ) from exc
 
-    for address in edits:
+    for address in old:
         if address > len(lines):
             raise RweError(
                 f"line {address:x} is outside the file "
@@ -301,27 +268,32 @@ def _edit_command(path, spec):
             break
     original_terminated = bool(_split_ending(lines[-1])[1])
 
-    # Addresses refer to the original file. Bottom-up application keeps them
-    # valid even when an earlier replacement expands to several lines.
-    for address in sorted(edits, reverse=True):
-        if edits[address] is _DELETE:
-            del lines[address - 1]
-            continue
-        _, original_ending = _split_ending(lines[address - 1])
-        try:
-            replacement = [line.encode("utf-8") for line in edits[address]]
-        except UnicodeEncodeError as exc:
-            raise RweError(f"cannot encode replacement as UTF-8: {exc}") from exc
-        rendered = []
-        for index, line in enumerate(replacement):
-            if original_ending:
-                ending = original_ending
-            else:
-                ending = b"" if index == len(replacement) - 1 else default_ending
-            rendered.append(line + ending)
-        lines[address - 1 : address] = rendered
+    # Mis-edit guard: the given original content must match the file exactly,
+    # or the whole operation is refused and the file is left unchanged.
+    for address in sorted(old):
+        expected = old[address]
+        actual = _split_ending(lines[address - 1])[0].decode("utf-8")
+        if actual != expected:
+            raise RweError(
+                f"line {address:x} does not match the given original content; "
+                f"file left unchanged (expected {expected!r}, found {actual!r})"
+            )
 
-    # Preserve the original file's final-newline state after deletions.
+    # All addresses refer to the original file. Remove the addressed lines
+    # bottom-up so the indices stay valid, then insert the replacement at
+    # the lowest address.
+    addresses = sorted(old)
+    try:
+        new_bytes = [line.encode("utf-8") for line in new_lines]
+    except UnicodeEncodeError as exc:
+        raise RweError(f"cannot encode replacement as UTF-8: {exc}") from exc
+    rendered = [line + default_ending for line in new_bytes]
+    for address in sorted(old, reverse=True):
+        del lines[address - 1]
+    insert_at = addresses[0] - 1
+    lines[insert_at:insert_at] = rendered
+
+    # Preserve the original file's final-newline state after edits.
     if lines:
         content, ending = _split_ending(lines[-1])
         if original_terminated and not ending:
@@ -360,7 +332,7 @@ def _edit_command(path, spec):
             except OSError:
                 pass
 
-    print(f"Edited {_display_path(path)} ({len(edits)} original line addresses)")
+    print(f"Edited {_display_path(path)} ({len(old)} original line addresses)")
     return 0
 
 
@@ -391,9 +363,11 @@ def _dispatch(arguments):
         return _write_command(operands[0], operands[1])
 
     if command == "edit":
-        if len(operands) != 2:
-            return _usage_error("edit requires FILE and one quoted EDITS argument")
-        return _edit_command(operands[0], operands[1])
+        if len(operands) != 3:
+            return _usage_error(
+                "edit requires FILE, OLD, and NEW (three arguments)"
+            )
+        return _edit_command(operands[0], operands[1], operands[2])
 
     return _usage_error(f"unknown command: {command!r}")
 

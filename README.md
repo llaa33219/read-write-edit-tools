@@ -20,17 +20,18 @@ The tool deliberately has a narrow scope:
 - `read` displays text with stable, 1-based hexadecimal line addresses.
 - `write` creates a new file and **refuses to overwrite anything that already
   exists**.
-- `edit` replaces one or more lines, including multiple lines in one block,
-  or deletes them, using addresses from the **original file**.
+- `edit` replaces original lines with a whole replacement block, or deletes
+  them, after verifying each addressed line's exact current content.
 
 It is not a general-purpose editor, binary-file tool, search tool, merge tool,
 or interactive terminal UI. It does not delete files, append to files,
 create parent directories, or provide pattern-based substitution.
 
 > **The essential `edit` rule:** every address in one `edit` command refers to
-> the file as it existed **before that command started**. If one replacement
-> adds or removes lines, that does not change any other address in the same
-> command. The complete example below shows this explicitly.
+> the file as it existed **before that command started**. The replacement is
+> one whole block inserted at the lowest addressed position, so its size does
+> not change any other address in the same command. The complete example
+> below shows this explicitly.
 
 ## Contents
 
@@ -152,9 +153,9 @@ create or modify their target files exactly as documented:
 uvx --from read-write-edit-tools rwe write ephemeral-demo.txt 'First line
 Second line'
 
-uvx --from read-write-edit-tools rwe edit ephemeral-demo.txt '01: Replacement for original line 01
-An additional line
-02: Replacement for original line 02'
+uvx --from read-write-edit-tools rwe edit ephemeral-demo.txt '01: First line
+02: Second line' 'Replacement for original line 01
+An additional line'
 
 uvx --from read-write-edit-tools rwe read ephemeral-demo.txt
 ```
@@ -230,7 +231,7 @@ development.
 ```text
 rwe read FILE [RANGE]
 rwe write FILE CONTENT
-rwe edit FILE EDITS
+rwe edit FILE OLD NEW
 ```
 
 | Command | Purpose | Modifies a file? |
@@ -238,7 +239,7 @@ rwe edit FILE EDITS
 | `rwe read FILE` | Print up to 1000 lines with hexadecimal addresses | No |
 | `rwe read FILE RANGE` | Print a single line or inclusive range | No |
 | `rwe write FILE CONTENT` | Create a file containing exactly `CONTENT` | Yes, only if `FILE` does not exist |
-| `rwe edit FILE EDITS` | Replace addressed lines from the original file | Yes |
+| `rwe edit FILE OLD NEW` | Replace addressed lines from the original file | Yes |
 | `rwe --help` or `rwe -h` | Print a short command reference | No |
 | `rwe --version` or `rwe -V` | Print the version | No |
 
@@ -251,11 +252,13 @@ rwe edit FILE EDITS
 | `FILE` | Path to the file to read, create, or edit |
 | `RANGE` | One hexadecimal address, or `START:END`; see below |
 | `CONTENT` | The complete new file content as **one shell argument** |
-| `EDITS` | One or more edit blocks as **one shell argument** |
+| `OLD` | Original lines to replace: `HEX: content` lines copied from `read` |
+| `NEW` | The replacement lines as **one shell argument**; `''` deletes the addressed lines |
 
-For `write` and `edit`, a final argument of exactly `-` reads `CONTENT` or
-`EDITS` from standard input. `read FILE -` is **not** standard-input syntax;
-for `read`, `-` is interpreted as a range and is invalid.
+For `write`, a final argument of exactly `-` reads `CONTENT` from standard
+input. For `edit`, exactly one of `OLD` and `NEW` may be `-`. `read FILE -` is
+**not** standard-input syntax; for `read`, `-` is interpreted as a range and
+is invalid.
 
 ### Quick examples
 
@@ -273,11 +276,12 @@ rwe read notes.txt 03
 rwe read notes.txt 01:03
 
 # Replace original lines 01 and 03 in one operation.
-rwe edit notes.txt '01: New first line
-03: New third line'
+rwe edit notes.txt '01: First line
+03: Third line' 'New first line
+New third line'
 
 # Replace original line 02 with two lines.
-rwe edit notes.txt '02: Replacement line
+rwe edit notes.txt '02: Second line' 'Replacement line
 An additional line'
 
 # Re-read after every edit to obtain the new addresses.
@@ -305,7 +309,7 @@ Addresses are hexadecimal (`0`–`9`, `a`–`f`), and the first line is `01`, no
 
 Output uses lowercase hexadecimal. Input accepts lowercase or uppercase, so
 `b7` and `B7` refer to the same line. Leading zeros are allowed on input:
-`1`, `01`, and `001` all address line 1. In one `edit` argument, using more
+`1`, `01`, and `001` all address line 1. In one `OLD` argument, using more
 than one spelling of the same address is a duplicate-address error.
 
 `00` is always invalid, including `000` and other all-zero forms.
@@ -366,7 +370,7 @@ Put `--` immediately after the subcommand:
 ```sh
 rwe read -- -notes.txt
 rwe write -- -new.txt 'content'
-rwe edit -- -notes.txt '01: replacement'
+rwe edit -- -notes.txt '01: - line one' '0a: - line ten'
 ```
 
 Paths containing spaces follow normal shell quoting rules:
@@ -377,9 +381,9 @@ rwe read 'my notes.txt'
 
 ## Complete workflow
 
-This example demonstrates the most easily misunderstood behavior: original
-addresses remain fixed throughout one `edit`, even when a replacement expands
-to multiple lines.
+This example demonstrates the most easily misunderstood behaviors: original
+addresses remain fixed throughout one `edit`, and the replacement is one
+whole block whose size can differ from the number of addressed lines.
 
 ### 1. Create the original file
 
@@ -406,16 +410,23 @@ Output:
 ### 3. Expand line 01 and replace line 03 in the same command
 
 ```sh
-rwe edit example.txt '01: New first line
+rwe edit example.txt '01: First line
+02: Second line
+03: Third line' 'New first line
 Inserted second line
-03: New third line'
+Second line
+New third line'
 ```
 
-The edit argument has two blocks:
+The command addresses all three original lines at once. `OLD` holds the
+verified original content copied from the `read` output above, and `NEW`
+holds the whole replacement block:
 
-1. Replace **original line `01`** with two lines: `New first line` and
-   `Inserted second line`.
-2. Replace **original line `03`** (`Third line`) with `New third line`.
+1. `First line` becomes `New first line`, followed by a new `Inserted second
+   line`.
+2. `Second line` is kept as `Second line`; addressing a line is not a promise
+   to change it, and the guard would have rejected a mistyped copy.
+3. `Third line` becomes `New third line`.
 
 ### 4. Read the result
 
@@ -426,28 +437,28 @@ The edit argument has two blocks:
 04: New third line
 ```
 
-Address `03` in the command did **not** mean “line 3 after inserting a line.”
-It still meant original `Third line`. Original `Second line` was not edited,
-so it moved from line `02` to line `03` in the result. The replacement for
-original line `03` consequently appears at line `04`.
+Original `Second line` was re-supplied unchanged in `NEW`, so it moved from
+line `02` to line `03` in the result.
 
-Internally, `rwe` validates all addresses against the original file and applies
-replacements from bottom to top. The practical consequences are:
+Internally, `rwe` validates all addresses and all content matches against
+the original file, removes the addressed lines, and inserts `NEW` at the
+lowest addressed position. The practical consequences are:
 
 - Every address in one call uses the same original snapshot.
-- Blocks may be written in ascending, descending, or mixed address order.
-- A replacement with multiple lines never shifts later addresses in that
-  same call.
+- `OLD` lines may be written in ascending, descending, or mixed address
+  order; the result is the same.
+- The size of `NEW` never shifts any other address in that same call.
 - You cannot address a newly inserted line elsewhere in the same call.
 - Addresses are not persistent IDs. After the command finishes, run `read`
   again and use its addresses for the next `edit`.
 
-For example, the following two-block edit is also valid and has the same
-addressing semantics:
+For example, the following edit is also valid and has the same addressing
+semantics:
 
 ```sh
-rwe edit example.txt '04: Replacement for current original line 04
-01: Replacement for current original line 01'
+rwe edit example.txt '04: New third line
+01: New first line' 'Replacement for current original line 04
+Replacement for current original line 01'
 ```
 
 Here `04` and `01` refer to the result shown immediately above, because this
@@ -664,132 +675,193 @@ The byte count is the encoded content length, not a character count.
 ### Basic form
 
 ```sh
-rwe edit FILE EDITS
+rwe edit FILE OLD NEW
 ```
 
-`EDITS` is one argument containing one or more blocks. Each block starts at
-the beginning of a line:
+`OLD` names the original lines to replace. Each of its lines is copied from
+`rwe read` output:
 
 ```text
-HEX_ADDRESS: replacement content
+HEX_ADDRESS: original content
 ```
 
-For example:
-
-```sh
-rwe edit notes.txt '01: Replacement for original line 01
-02: Replacement for original line 02'
-```
-
-Each block replaces exactly one original line. Its replacement may itself
-contain zero characters, one line, or multiple lines. A block ending in
-`-` instead of `:` deletes its line; see [Deleting lines](#deleting-lines).
-
-### Multiple blocks and multiline replacements
-
-```sh
-rwe edit notes.txt '01: First replacement line
-Second line in the replacement for original 01
-02: Replacement for original line 02
-b7: Replacement for original line b7'
-```
-
-This command addresses three original lines:
-
-- Original `01` becomes two lines.
-- Original `02` becomes one line.
-- Original `b7` becomes one line.
-
-The second and third addresses are still interpreted against the original
-file; the expansion at `01` does not move them.
-
-### Deleting lines
-
-A delete block removes one original line entirely. Its header is the
-hexadecimal address followed by a hyphen instead of a colon:
+`NEW` is the replacement: plain lines with no prefixes, passed as **one
+argument**. For example, given:
 
 ```text
-HEX_ADDRESS-
+01: First line
+02: Second line
+03: Third line
 ```
 
-Given the original file:
-
-```text
-01: a
-02: b
-03: c
-04: d
-```
-
-this command deletes original line 2:
+this command replaces original line 2:
 
 ```sh
-rwe edit notes.txt '02-'
+rwe edit notes.txt '02: Second line' 'Replacement for original line 02'
 ```
 
 The result is:
 
 ```text
-01: a
-02: c
-03: d
+01: First line
+02: Replacement for original line 02
+03: Third line
 ```
 
-The file shrinks by one line. Delete blocks follow the same
-original-snapshot rule as replacements: every address refers to the file as
-it existed before the command started, so one deletion does not shift any
-other address in the same command. A command may contain several delete
-blocks, or delete blocks mixed with replacement blocks:
+Every `edit` therefore starts from `read` output: copy the lines being
+changed into `OLD`, then write the replacement in `NEW`.
+
+### The mis-edit guard
+
+The content after the colon in `OLD` must **exactly match** the current line
+in the file. If any addressed line differs, the whole command is rejected and
+the file is left unchanged. A stale address or a typo produces:
+
+```text
+rwe: line 1 does not match the given original content; file left unchanged (expected 'Frist line', found 'First line')
+```
+
+The guard compares the full line, byte for byte, so copying `OLD` from an old
+`read`, or from memory, fails safely instead of editing the wrong line. Copy
+`OLD` lines from a fresh `rwe read` of the file being edited.
+
+### Whole-block replacement
+
+All addressed original lines are removed, and `NEW` is inserted as one block
+at the **lowest** addressed position. The number of replacement lines is
+free; it need not match the number of addresses.
+
+Shrinking, three original lines replaced by two:
+
+```text
+01: one
+02: two
+03: three
+```
 
 ```sh
-rwe edit notes.txt '02-
-04: X'
+rwe edit notes.txt '01: one
+02: two
+03: three' 'first
+second'
 ```
 
-Against the same original file, original line 2 is deleted and original line
-4 becomes `X`:
+Result:
+
+```text
+01: first
+02: second
+```
+
+Growing, two original lines replaced by five:
+
+```sh
+rwe edit notes.txt '01: x
+02: y' 'p
+q
+r
+s
+t'
+```
+
+Result:
+
+```text
+01: p
+02: q
+03: r
+04: s
+05: t
+```
+
+Deleting, with `NEW` as the empty string, removes the addressed lines
+entirely. Given `a`, `b`, `c`:
+
+```sh
+rwe edit notes.txt '02: b' ''
+```
+
+Result:
 
 ```text
 01: a
 02: c
-03: X
 ```
 
-The success message is unchanged and counts deletions as addresses, for
-example `Edited notes.txt (2 original line addresses)`.
+### Non-contiguous addresses
 
-A delete block takes **no content**. `02- text` is an error (“delete block
-cannot have content”), and so is a continuation line after a delete header.
-The one newline at the end of the `EDITS` argument still serves only as the
-final block terminator.
+Addresses need not be adjacent. Given:
 
-`02:` and `02-` remain distinct: `02:` makes original line 2 **empty**, and
-`02-` deletes it. The same address may not appear in both forms in one
-command; duplicate addresses across forms are rejected like any other
-duplicate.
+```text
+01: a
+02: b
+03: c
+```
 
-Deleting the last line preserves the file's original final-newline state,
-so an unterminated file stays unterminated after its last line is removed.
-Deleting every line produces a 0-byte empty file, which has no addressable
-lines and therefore cannot be edited again; use `write` to recreate it.
+this command addresses original lines 1 and 3 and leaves line 2 untouched:
 
-There is no range-delete syntax: `01-03-` is not supported. Delete lines
-one address at a time, several blocks per command.
+```sh
+rwe edit notes.txt '01: a
+03: c' 'x
+y'
+```
 
-On continuation lines, a backslash escapes a would-be delete header as
-well: `\02-` remains literal content.
+The result is:
+
+```text
+01: x
+02: y
+03: b
+```
+
+Original line 2 was not addressed, so it survives; because `NEW` is inserted
+at the lowest addressed position, the untouched middle line ends up after
+the replacement block. With `NEW` as `''` instead, both addressed lines are
+removed and only `b` remains:
+
+```text
+01: b
+```
+
+### `NEW` terminator semantics
+
+`NEW` is one argument holding plain replacement lines. One final newline at
+the end of the argument is a terminator, not an extra line:
+
+- `NEW` `''`, the empty string, deletes the addressed lines.
+- `NEW` holding one newline character leaves **one blank line**.
+- `NEW` holding two newline characters leaves **two blank lines**.
+- In shell single quotes, `'x` NEWLINE `y'` and `'x` NEWLINE `y` NEWLINE `'`
+  both produce the two lines `x` and `y`.
+
+These are byte-exact: one blank line means one LF, not zero and not two. In a
+shell, a newline character inside single quotes is written by ending the line
+inside the quoted argument, so this leaves exactly one blank line where `a`
+was:
+
+```sh
+rwe edit notes.txt '01: a' '
+'
+```
+
+An empty replacement **line** is therefore different from an empty
+replacement: blank `NEW` lines leave empty lines in the file, while `NEW` `''`
+removes the addressed lines. Emptying every line of a file this way still
+leaves one blank line per address, so the file never reaches 0 bytes; to
+truly empty it, address every line with `NEW` `''`, or remove the file and
+recreate it with `write ''`.
 
 ### Original-address rules
 
-1. Read the file to obtain current addresses.
-2. Build one or more replacement blocks using those addresses.
-3. Pass all blocks in one `edit` invocation.
-4. `rwe` validates every block before saving anything.
-5. Replacements are applied from the highest original address to the lowest.
-6. Read the resulting file before planning another edit.
+1. Read the file to obtain current addresses and exact line content.
+2. Copy every line you intend to replace into `OLD`.
+3. Write the complete replacement in `NEW`, all in one argument.
+4. `rwe` validates every address and every content match before saving
+   anything.
+5. Re-read the resulting file before planning another edit.
 
-Block order in `EDITS` does not determine application order. These are
-semantically equivalent:
+All addresses refer to the file as it existed **before the command started**.
+`OLD` line order is irrelevant; these two `OLD` arguments are equivalent:
 
 ```text
 01: First
@@ -801,163 +873,67 @@ semantically equivalent:
 01: First
 ```
 
-Both replace original lines 1 and 3. Duplicate addresses are never merged or
-applied sequentially.
+Both address original lines 1 and 3, and in both cases the result is the
+same. Because the whole block is replaced at once, the size of `NEW` cannot
+shift any other address in the same command. Addresses are not persistent
+IDs: after the command finishes, run `read` again and use its addresses for
+the next `edit`.
 
 ### What `edit` does not do
 
-- `02:` makes original line 2 **empty**; it does not delete the line. To
-  delete it, use `02-`. See [Deleting lines](#deleting-lines).
-- A multiline replacement expands a line; there is no separate insertion-only
-  operation.
-- There is no “current line 3 after previous block” addressing mode.
-- There is no range replacement syntax such as `01:03: text`. The first colon
-  ends the address, so that form is content for address `01`, not a range.
-- There is no regular-expression or search-and-replace mode.
+- There is no range syntax. `OLD` names individual lines, one per header;
+  `01:03` is not a range. To replace a run of lines, address each of them.
+- There is no regular-expression or search-and-replace mode. `OLD` content is
+  compared literally, byte for byte.
+- Deletion is supported only through `NEW` `''`; there is no separate delete
+  header or delete-only form.
+- There is no "current line 3 after the previous replacement" addressing
+  mode.
 - An empty file has no addressable lines, so it cannot be populated with
   `edit`; remove it and use `write` instead.
 
-### Header recognition
+### `OLD` line format
 
-A new block starts only when a line begins with one or more hexadecimal digits
-immediately followed by `:` (replacement) or `-` (deletion). Examples
-recognized as headers:
+Every line of `OLD` must be a header:
 
 ```text
 1: content
 01: content
 B7: content
 dead: content
-02-
 ```
 
-The address need not have the same width shown by `read`. `1` and `01` both
-mean original line 1.
-
-These continuation lines are **not** headers:
+There are no continuation lines in `OLD`: each line addresses exactly one
+original line, and no escaping is ever needed, because replacement text lives
+in `NEW`. A plain line without an address, or a blank line, is rejected:
 
 ```text
-  02: indented, so this is content
-not-hex: content
-http://example.com
-3.14: content
+expected 'HEX: original content', got: 'plain line'
 ```
 
-Because only the beginning of a line can start a header, a colon or hyphen
-elsewhere in normal content has no special meaning. A continuation line like
-`0a-b` does start with hex digits and a hyphen, so it is read as a delete
-header; escape it as `\0a-b` to keep it literal.
-
-Non-whitespace content before the first recognized header is an error. Leading
-blank or whitespace-only lines before the first block are ignored.
+The address need not use the width shown by `read`; `1` and `01` both address
+original line 1.
 
 ### Spaces and tabs after the colon
 
-One ASCII space or one tab immediately after the colon is treated as a
-separator and removed. It is optional:
+One ASCII space or one tab immediately after the colon in `OLD` is treated as
+a separator and removed. It is optional:
 
 ```text
-01: Replacement       # Replacement content is "Replacement"
-01:Replacement        # Replacement content is "Replacement"
+01: Second line    # original content is "Second line"
+01:Second line     # original content is "Second line"
 ```
 
-If there are multiple spaces, only the first is removed:
+If there are multiple spaces, only the first is removed, so `01:   indented`
+names the original line `  indented` (two leading spaces). `read` output
+always uses exactly one space, so lines copied from `read` need no
+adjustment.
 
-```text
-01:   indented
-```
-
-produces content beginning with two spaces.
-
-On continuation lines, indentation and other whitespace are preserved exactly
-as supplied in the edit argument.
-
-### Empty replacements and blank lines
-
-Given an original file:
-
-```text
-01: A
-02: B
-03: C
-04: D
-```
-
-this command:
-
-```sh
-rwe edit notes.txt '01:
-03: Replacement
-
-'
-```
-
-has the following meaning:
-
-- Original `01` becomes an empty line.
-- Original `03` becomes `Replacement` followed by an empty line.
-
-The result is:
-
-```text
-01:
-02: B
-03: Replacement
-04:
-05: D
-```
-
-To understand blank lines, remember these parser rules:
-
-- The newline before the next header terminates the previous block; it is not
-  an additional content line.
-- One newline at the very end of the `EDITS` argument is treated as the final
-  block terminator.
-- Extra newlines beyond those terminators become blank replacement lines.
-- To make the last block end in a blank line, include an extra blank line
-  before the closing shell quote.
-
-Emptying a line is not deleting it: `02:` leaves an empty line in place,
-while `02-` removes the line entirely. See [Deleting lines](#deleting-lines).
-
-Emptying every line still leaves one blank line per address, so the file
-does not become 0 bytes: applying `01:` and `02:` to a two-line file
-holding `a` and `b` yields exactly `\n\n` (2 bytes). The command still
-reports success (`Edited ...`), so this can silently look like the file
-was cleared. To truly empty a file to 0 bytes, delete every line with
-[delete blocks](#deleting-lines) (`01-` and `02-`), or remove the file
-and recreate it with `write ''`.
-
-### Escaping a content line that looks like a header
-
-Suppose original line `01` should become:
-
-```text
-First replacement line
-dead: This must remain literal content
-```
-
-Because `dead` is valid hexadecimal, an unescaped continuation line beginning
-`dead:` would start a new block. Prefix it with one backslash:
-
-```sh
-rwe edit notes.txt '01: First replacement line
-\dead: This must remain literal content
-02: Replacement for original line 02'
-```
-
-On continuation lines, a backslash is removed only when the text after it
-would otherwise be recognized as an edit header. Other backslashes remain
-unchanged. The escape applies to continuation lines, not to the first header
-of a block.
-
-In POSIX single quotes the backslash reaches `rwe` literally. When generating
-edit strings in another programming language, account for that language's own
-backslash escaping as well.
+In `NEW`, all whitespace is literal content; nothing is stripped.
 
 ### Edit from standard input
 
-Use `-` as the entire `EDITS` argument:
+Exactly one of `OLD` and `NEW` may be `-`, read from standard input:
 
 ```sh
 rwe edit notes.txt - <<'EOF'
@@ -966,30 +942,46 @@ rwe edit notes.txt - <<'EOF'
 EOF
 ```
 
-This is useful for generated edit scripts and content containing quotes. The
-edit syntax is otherwise identical, including the rule that one final newline
-terminates the last block.
+A quoted here-document `<<'EOF'` passes quotes and backslashes literally,
+which suits `OLD` lines and quoted code in `NEW`. For content containing
+single quotes, read `OLD` from standard input and quote `NEW` with double
+quotes, or the reverse:
+
+```sh
+rwe edit f.txt - 'x = "new"' <<'EOF'
+01: x = 'old'
+EOF
+```
+
+Here `OLD` comes from the here-document, and `NEW` is the single line
+`x = "new"`. Passing `-` for both `OLD` and `NEW` is an error.
 
 ### Validation is all-or-nothing before saving
 
 The file is not intentionally changed if any of these conditions occurs:
 
-- No valid edit block exists
-- Non-whitespace content appears before the first block
-- An address is zero or malformed as a header
+- `OLD` is empty or contains no valid header
+- A line of `OLD` is not of the form `HEX: original content`
+- An address is zero or not hexadecimal
 - An address appears more than once, including aliases such as `1` and `01`
-- A delete block has content, such as `02- text` or a continuation line
 - Any address is beyond the original file's last line
+- Any addressed line's content does not exactly match the file (the mis-edit
+  guard)
 - Any original line is not valid UTF-8
-- Standard-input edit data is not valid UTF-8
+- `OLD` or `NEW` from standard input is not valid UTF-8
 - The target is not a regular file after resolving symbolic links
+- Both `OLD` and `NEW` are `-`
 
 For example, this rejects the **entire** operation rather than applying the
-valid first block:
+valid first address:
 
 ```sh
-rwe edit three-lines.txt '01: Valid replacement
-ff: Invalid if the file has only three lines'
+rwe edit three-lines.txt '01: First line
+ff: Anything' 'Valid replacement'
+```
+
+```text
+rwe: line ff is outside the file (3 lines total)
 ```
 
 On success, `rwe` prints:
@@ -1000,6 +992,20 @@ Edited notes.txt (2 original line addresses)
 
 The count is the number of distinct original addresses, not the number of
 replacement lines.
+
+### Migrating from 0.1.x
+
+Version 0.2.0 replaces the single-argument edit form and the `HEX-` delete
+blocks of 0.1.x:
+
+- 0.1.x passed one `EDITS` argument whose blocks looked like
+  `01: new content`, and deleted lines with headers such as `02-`.
+- 0.2.0 passes two: `OLD` holds the **verified original lines** copied from
+  `read` (`01: old content`), and `NEW` holds the replacement with no
+  prefixes. Deletion is `NEW` `''`.
+
+The old form no longer parses: `rwe edit notes.txt '01: text'` fails with a
+usage error because `edit` now requires three arguments.
 
 ## Input, output, paths, and encoding
 
@@ -1029,9 +1035,9 @@ needs only another stream's data.
 - `read` recognizes LF (`\n`) and strips a preceding CR for CRLF display.
 - A lone carriage return is not treated as a line separator in the original
   file.
-- CRLF and CR characters inside the `EDITS` argument itself are normalized to
-  LF for parsing; original file line-ending preservation is handled
-  separately when replacements are rendered.
+- CRLF and CR characters inside the `OLD` or `NEW` argument are normalized
+  to LF for parsing; original file line-ending preservation is handled
+  separately when the replacement is rendered.
 - No character-set auto-detection or encoding option is provided.
 - Binary files are unsupported.
 
@@ -1050,24 +1056,24 @@ symbolic link itself remains a link.
 ### What is preserved by `edit`
 
 - Existing file permission bits are copied to the temporary file.
-- Each replaced original line keeps its original LF or CRLF ending.
 - Unselected lines retain their original bytes after the whole file has
   passed UTF-8 validation.
-- A one-line replacement of a final line without a newline remains without a
-  final newline.
-- When a multiline replacement expands an unterminated final line, the last
-  new line remains unterminated; earlier inserted lines use the file's first
-  encountered line-ending style, defaulting to LF.
+- The replacement uses the file's first encountered line-ending style,
+  defaulting to LF. Unselected lines keep their original LF or CRLF endings.
+- A replacement of a final line without a newline remains without a final
+  newline. When a multiline replacement expands an unterminated final line,
+  the last new line remains unterminated.
 - A symbolic link remains a symbolic link while its target is edited.
 
 ### Atomic save model
 
 `edit` follows this sequence:
 
-1. Parse all edit blocks.
+1. Parse the `OLD` addresses and the `NEW` replacement lines.
 2. Resolve the target and read the original file.
 3. Validate the file type, UTF-8 content, and every address.
-4. Build replacements in memory, from bottom to top.
+4. Remove the addressed original lines bottom-up and build the replacement
+   in memory.
 5. Create a temporary file in the target's directory.
 6. Copy the original permission bits and write the complete result.
 7. Replace the target with `os.replace`.
@@ -1091,8 +1097,9 @@ locking, or conflict detection.
   file or parent directory. Atomic replacement is not a guarantee against
   every power-loss or filesystem-failure scenario.
 - **Parent directories:** `write` does not create them.
-- **Range deletion:** `edit` deletes one address per block. There is no
-  range-delete syntax such as `01-03-`; list each address in its own block.
+- **Replacement addressing:** `edit` replaces one whole block of lines. The
+  addresses name individual original lines; there is no range syntax such as
+  `01:03` in `OLD`, and no regex or search mode.
 - **Configuration:** there are no configuration files, environment-variable
   options, plugins, or interactive prompts.
 - **Read performance:** only selected lines are decoded and formatted, but the
@@ -1152,16 +1159,20 @@ Addresses are hexadecimal. `64` means decimal 100. Decimal 64 is hexadecimal
 
 The file has at least 256 lines, so all displayed addresses use three digits.
 
-#### “My content line `dead: text` became a separate edit”
+#### “`dead: text` in `NEW` is inserted literally”
 
-`dead` is valid hexadecimal. Escape it as `\dead: text` on a continuation
-line.
+Replacement lines carry no prefixes and are never parsed as addresses. A line
+such as `dead: text` in `NEW` becomes file content exactly as supplied. In
+`OLD`, every line must be a valid `HEX: original content` header, so a line
+such as `dead: text` there is rejected as malformed
+(`expected 'HEX: original content', got: ...`).
 
-#### “`02:` did not remove line 2”
+#### “My `edit` left a blank line I did not want”
 
-`02:` replaces line 2 with an empty line; the line is still there. To
-remove the line itself, use a delete block: `02-`. See
-[Deleting lines](#deleting-lines).
+With the verified-`OLD` syntax, removing a line is explicit: give the line's
+verified original content in `OLD` and pass `NEW` as the empty string `''`.
+An empty **`NEW` line** is different: it leaves one blank line in place, and
+a file emptied that way never reaches 0 bytes.
 
 #### “I only see 1000 lines”
 
@@ -1215,9 +1226,9 @@ calls. It covers:
 - Single, finite, and open-ended ranges
 - Empty files, unterminated final lines, and the 1000-line cap
 - Exclusive creation and exact multiline content
-- Multiple original-address edits and multiline expansion
-- Empty replacements, duplicate and out-of-range rejection
-- Escaped headers and standard input
+- Whole-block replacement, non-contiguous addresses, and deletion
+- Mis-edit guard, duplicate and out-of-range rejection
+- Blank-line `NEW`, standard input, and terminator semantics
 - CRLF and final-newline preservation
 - Permissions, symbolic links, invalid UTF-8, and failed replacement cleanup
 - Help, version, usage errors, and the real `python -m rwe` surface
@@ -1389,15 +1400,15 @@ Suppose the new version is `0.2.0`.
 
 - `src/rwe/cli.py` contains a small hand-written argument dispatcher rather
   than `argparse`, avoiding that startup cost.
-- Hexadecimal validation and edit-header parsing avoid importing `re`.
+- Hexadecimal validation and `OLD` line parsing avoid importing `re`.
 - `tempfile` is imported only when `edit` needs it, keeping `read` and `write`
   startup lighter.
 - `read` formats at most 1000 selected lines, then counts remaining newlines
   in 1 MiB binary chunks to determine total width.
 - `write` uses `O_WRONLY | O_CREAT | O_EXCL` for atomic no-overwrite creation.
-- `edit` parses the entire edit argument, validates against the original,
-  replaces addresses bottom-up, and saves via a sibling temporary file and
-  `os.replace`.
+- `edit` verifies every `OLD` line against the original file, removes the
+  addressed lines, inserts `NEW` at the lowest addressed position, and saves
+  via a sibling temporary file and `os.replace`.
 - Expected failures use the internal `RweError` exception and produce concise
   English messages rather than tracebacks.
 
