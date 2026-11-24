@@ -9,6 +9,7 @@ from . import __version__
 MAX_READ_LINES = 1000
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 _READ_CHUNK_SIZE = 1024 * 1024
+_DELETE = object()
 
 USAGE = """\
 Usage:
@@ -26,6 +27,8 @@ Edits (one quoted argument):
   01: Replacement for original line 01
   Additional lines in the same replacement
   b7: Replacement for original line b7
+  02-         Delete original line 02 (removes the line entirely)
+  A delete block ('HEX-') takes no content: nothing after the '-' and no continuation lines.
 
 Every edit address refers to the original file, before any edits are applied.
 Use '-' as CONTENT or EDITS to read it from standard input.
@@ -183,40 +186,62 @@ def _edit_header(line):
     return address, content
 
 
+def _delete_header(line):
+    address, separator, rest = line.partition("-")
+    if (
+        not separator
+        or not address
+        or any(character not in _HEX_DIGITS for character in address)
+    ):
+        return None
+    return address, rest
+
+
 def _unescape_content_line(line):
-    if line.startswith("\\") and _edit_header(line[1:]) is not None:
-        return line[1:]
+    if line.startswith("\\"):
+        rest = line[1:]
+        if _edit_header(rest) is not None or _delete_header(rest) is not None:
+            return rest
     return line
 
 
 def _parse_edits(spec):
-    # Edit syntax itself uses newlines as separators; actual file newline
-    # conventions are preserved independently when replacements are written.
     spec = spec.replace("\r\n", "\n").replace("\r", "\n")
     lines = spec.split("\n")
+    trailing_newline = spec.endswith("\n")
+    last_index = len(lines) - 1
     edits = {}
     current = None
-
-    for line in lines:
+    for index, line in enumerate(lines):
+        delete = _delete_header(line)
         header = _edit_header(line)
-        if header is not None:
+        if delete is not None:
+            address_text, rest = delete
+            if rest:
+                raise RweError(f"delete block cannot have content: {line!r}")
+            address = _parse_hex(address_text)
+            if address in edits:
+                raise RweError(f"duplicate edit address: {address:x}")
+            edits[address] = _DELETE
+            current = _DELETE
+        elif header is not None:
             address_text, content = header
             address = _parse_hex(address_text)
             if address in edits:
                 raise RweError(f"duplicate edit address: {address:x}")
             current = [content]
             edits[address] = current
+        elif current is _DELETE:
+            if not (trailing_newline and index == last_index and line == ""):
+                raise RweError("delete block cannot have content")
         elif current is None:
             if line.strip():
                 raise RweError("content is not allowed before the first edit block")
         else:
             current.append(_unescape_content_line(line))
-
     if not edits:
         raise RweError("no edit blocks found (example: '01: replacement')")
-    # A newline immediately before another header is naturally excluded by
-    # split(). One final newline is the equivalent end-of-block delimiter.
-    if spec.endswith("\n"):
+    if trailing_newline and current is not None and current is not _DELETE:
         current.pop()
     return edits
 
@@ -270,16 +295,19 @@ def _edit_command(path, spec):
         if ending:
             default_ending = ending
             break
+    original_terminated = bool(_split_ending(lines[-1])[1])
 
-    # Addresses refer to the original file. Bottom-up replacement keeps them
+    # Addresses refer to the original file. Bottom-up application keeps them
     # valid even when an earlier replacement expands to several lines.
     for address in sorted(edits, reverse=True):
+        if edits[address] is _DELETE:
+            del lines[address - 1]
+            continue
         _, original_ending = _split_ending(lines[address - 1])
         try:
             replacement = [line.encode("utf-8") for line in edits[address]]
         except UnicodeEncodeError as exc:
             raise RweError(f"cannot encode replacement as UTF-8: {exc}") from exc
-
         rendered = []
         for index, line in enumerate(replacement):
             if original_ending:
@@ -288,6 +316,14 @@ def _edit_command(path, spec):
                 ending = b"" if index == len(replacement) - 1 else default_ending
             rendered.append(line + ending)
         lines[address - 1 : address] = rendered
+
+    # Preserve the original file's final-newline state after deletions.
+    if lines:
+        content, ending = _split_ending(lines[-1])
+        if original_terminated and not ending:
+            lines[-1] = content + default_ending
+        elif not original_terminated and ending:
+            lines[-1] = content
 
     directory = os.path.dirname(target) or "."
     basename = os.path.basename(target)

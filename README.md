@@ -21,11 +21,11 @@ The tool deliberately has a narrow scope:
 - `write` creates a new file and **refuses to overwrite anything that already
   exists**.
 - `edit` replaces one or more lines, including multiple lines in one block,
-  using addresses from the **original file**.
+  or deletes them, using addresses from the **original file**.
 
 It is not a general-purpose editor, binary-file tool, search tool, merge tool,
-or interactive terminal UI. It does not delete lines or files, append to
-files, create parent directories, or provide pattern-based substitution.
+or interactive terminal UI. It does not delete files, append to files,
+create parent directories, or provide pattern-based substitution.
 
 > **The essential `edit` rule:** every address in one `edit` command refers to
 > the file as it existed **before that command started**. If one replacement
@@ -682,7 +682,8 @@ rwe edit notes.txt '01: Replacement for original line 01
 ```
 
 Each block replaces exactly one original line. Its replacement may itself
-contain zero characters, one line, or multiple lines.
+contain zero characters, one line, or multiple lines. A block ending in
+`-` instead of `:` deletes its line; see [Deleting lines](#deleting-lines).
 
 ### Multiple blocks and multiline replacements
 
@@ -701,6 +702,82 @@ This command addresses three original lines:
 
 The second and third addresses are still interpreted against the original
 file; the expansion at `01` does not move them.
+
+### Deleting lines
+
+A delete block removes one original line entirely. Its header is the
+hexadecimal address followed by a hyphen instead of a colon:
+
+```text
+HEX_ADDRESS-
+```
+
+Given the original file:
+
+```text
+01: a
+02: b
+03: c
+04: d
+```
+
+this command deletes original line 2:
+
+```sh
+rwe edit notes.txt '02-'
+```
+
+The result is:
+
+```text
+01: a
+02: c
+03: d
+```
+
+The file shrinks by one line. Delete blocks follow the same
+original-snapshot rule as replacements: every address refers to the file as
+it existed before the command started, so one deletion does not shift any
+other address in the same command. A command may contain several delete
+blocks, or delete blocks mixed with replacement blocks:
+
+```sh
+rwe edit notes.txt '02-
+04: X'
+```
+
+Against the same original file, original line 2 is deleted and original line
+4 becomes `X`:
+
+```text
+01: a
+02: c
+03: X
+```
+
+The success message is unchanged and counts deletions as addresses, for
+example `Edited notes.txt (2 original line addresses)`.
+
+A delete block takes **no content**. `02- text` is an error (“delete block
+cannot have content”), and so is a continuation line after a delete header.
+The one newline at the end of the `EDITS` argument still serves only as the
+final block terminator.
+
+`02:` and `02-` remain distinct: `02:` makes original line 2 **empty**, and
+`02-` deletes it. The same address may not appear in both forms in one
+command; duplicate addresses across forms are rejected like any other
+duplicate.
+
+Deleting the last line preserves the file's original final-newline state,
+so an unterminated file stays unterminated after its last line is removed.
+Deleting every line produces a 0-byte empty file, which has no addressable
+lines and therefore cannot be edited again; use `write` to recreate it.
+
+There is no range-delete syntax: `01-03-` is not supported. Delete lines
+one address at a time, several blocks per command.
+
+On continuation lines, a backslash escapes a would-be delete header as
+well: `\02-` remains literal content.
 
 ### Original-address rules
 
@@ -729,7 +806,8 @@ applied sequentially.
 
 ### What `edit` does not do
 
-- `02:` makes original line 2 **empty**; it does not delete the line.
+- `02:` makes original line 2 **empty**; it does not delete the line. To
+  delete it, use `02-`. See [Deleting lines](#deleting-lines).
 - A multiline replacement expands a line; there is no separate insertion-only
   operation.
 - There is no “current line 3 after previous block” addressing mode.
@@ -742,13 +820,15 @@ applied sequentially.
 ### Header recognition
 
 A new block starts only when a line begins with one or more hexadecimal digits
-immediately followed by `:`. Examples recognized as headers:
+immediately followed by `:` (replacement) or `-` (deletion). Examples
+recognized as headers:
 
 ```text
 1: content
 01: content
 B7: content
 dead: content
+02-
 ```
 
 The address need not have the same width shown by `read`. `1` and `01` both
@@ -763,8 +843,10 @@ http://example.com
 3.14: content
 ```
 
-Because only the beginning of a line can start a header, a colon elsewhere in
-normal content has no special meaning.
+Because only the beginning of a line can start a header, a colon or hyphen
+elsewhere in normal content has no special meaning. A continuation line like
+`0a-b` does start with hex digits and a hyphen, so it is read as a delete
+header; escape it as `\0a-b` to keep it literal.
 
 Non-whitespace content before the first recognized header is an error. Leading
 blank or whitespace-only lines before the first block are ignored.
@@ -835,6 +917,9 @@ To understand blank lines, remember these parser rules:
 - To make the last block end in a blank line, include an extra blank line
   before the closing shell quote.
 
+Emptying a line is not deleting it: `02:` leaves an empty line in place,
+while `02-` removes the line entirely. See [Deleting lines](#deleting-lines).
+
 ### Escaping a content line that looks like a header
 
 Suppose original line `01` should become:
@@ -885,6 +970,7 @@ The file is not intentionally changed if any of these conditions occurs:
 - Non-whitespace content appears before the first block
 - An address is zero or malformed as a header
 - An address appears more than once, including aliases such as `1` and `01`
+- A delete block has content, such as `02- text` or a continuation line
 - Any address is beyond the original file's last line
 - Any original line is not valid UTF-8
 - Standard-input edit data is not valid UTF-8
@@ -997,7 +1083,8 @@ locking, or conflict detection.
   file or parent directory. Atomic replacement is not a guarantee against
   every power-loss or filesystem-failure scenario.
 - **Parent directories:** `write` does not create them.
-- **Line deletion:** unsupported. Emptying a line is not deleting it.
+- **Range deletion:** `edit` deletes one address per block. There is no
+  range-delete syntax such as `01-03-`; list each address in its own block.
 - **Configuration:** there are no configuration files, environment-variable
   options, plugins, or interactive prompts.
 - **Read performance:** only selected lines are decoded and formatted, but the
@@ -1064,8 +1151,9 @@ line.
 
 #### “`02:` did not remove line 2”
 
-That syntax replaces line 2 with an empty line. Line deletion is not
-implemented.
+`02:` replaces line 2 with an empty line; the line is still there. To
+remove the line itself, use a delete block: `02-`. See
+[Deleting lines](#deleting-lines).
 
 #### “I only see 1000 lines”
 
