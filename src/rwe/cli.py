@@ -14,7 +14,7 @@ USAGE = """\
 Usage:
   rwe read FILE [RANGE]
   rwe write FILE CONTENT
-  rwe edit FILE OLD NEW
+  rwe edit FILE OLD NEW [OLD NEW ...]
 
 Ranges (hexadecimal, inclusive):
   b7          Only line b7
@@ -25,8 +25,9 @@ Ranges (hexadecimal, inclusive):
 Edits:
   OLD: 'HEX: original content' lines copied from read; content must match exactly.
   NEW: replacement lines, no prefixes. '' deletes; '\\n' is one blank line.
+  Each OLD/NEW pair replaces one region; all pairs use the original file.
   All addressed lines are removed and NEW is inserted at the lowest address.
-  One of OLD/NEW may be '-' to read it from standard input.
+  At most one argument may be '-' to read it from standard input.
 
 Every edit address refers to the original file, before any edits are applied.
 Use '-' as CONTENT to read it from standard input.
@@ -214,25 +215,36 @@ def _split_ending(raw_line):
     return raw_line, b""
 
 
-def _edit_command(path, old_spec, new_spec):
-    if old_spec == "-" and new_spec == "-":
-        raise RweError("only one of OLD and NEW may be '-' (stdin)")
-    if old_spec == "-":
-        try:
-            old_spec = _stdin_bytes().decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise RweError(
-                f"OLD from standard input is not valid UTF-8: {exc}"
-            ) from exc
-    elif new_spec == "-":
-        try:
-            new_spec = _stdin_bytes().decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise RweError(
-                f"NEW from standard input is not valid UTF-8: {exc}"
-            ) from exc
-    old = _parse_old(old_spec)
-    new_lines = _parse_new(new_spec)
+def _edit_command(path, args):
+    if args.count("-") > 1:
+        raise RweError("only one argument may be '-' (stdin)")
+    pairs = []
+    seen = {}
+    for index in range(0, len(args), 2):
+        old_spec, new_spec = args[index], args[index + 1]
+        if old_spec == "-":
+            try:
+                old_spec = _stdin_bytes().decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise RweError(
+                    f"OLD {index // 2 + 1} from standard input is not valid"
+                    f" UTF-8: {exc}"
+                ) from exc
+        elif new_spec == "-":
+            try:
+                new_spec = _stdin_bytes().decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise RweError(
+                    f"NEW {index // 2 + 1} from standard input is not valid"
+                    f" UTF-8: {exc}"
+                ) from exc
+        old = _parse_old(old_spec)
+        new_lines = _parse_new(new_spec)
+        for address in old:
+            if address in seen:
+                raise RweError(f"duplicate edit address: {address:x}")
+            seen[address] = len(pairs)
+        pairs.append((old, new_lines))
     target = os.path.realpath(path)
 
     try:
@@ -253,7 +265,7 @@ def _edit_command(path, old_spec, new_spec):
                 f"line {number:x} is not valid UTF-8; file left unchanged: {exc}"
             ) from exc
 
-    for address in old:
+    for address in seen:
         if address > len(lines):
             raise RweError(
                 f"line {address:x} is outside the file "
@@ -270,28 +282,38 @@ def _edit_command(path, old_spec, new_spec):
 
     # Mis-edit guard: the given original content must match the file exactly,
     # or the whole operation is refused and the file is left unchanged.
-    for address in sorted(old):
-        expected = old[address]
-        actual = _split_ending(lines[address - 1])[0].decode("utf-8")
-        if actual != expected:
-            raise RweError(
-                f"line {address:x} does not match the given original content; "
-                f"file left unchanged (expected {expected!r}, found {actual!r})"
-            )
+    for old, _ in pairs:
+        for address in sorted(old):
+            expected = old[address]
+            actual = _split_ending(lines[address - 1])[0].decode("utf-8")
+            if actual != expected:
+                raise RweError(
+                    f"line {address:x} does not match the given original"
+                    f" content; file left unchanged (expected {expected!r},"
+                    f" found {actual!r})"
+                )
 
-    # All addresses refer to the original file. Remove the addressed lines
-    # bottom-up so the indices stay valid, then insert the replacement at
-    # the lowest address.
-    addresses = sorted(old)
-    try:
-        new_bytes = [line.encode("utf-8") for line in new_lines]
-    except UnicodeEncodeError as exc:
-        raise RweError(f"cannot encode replacement as UTF-8: {exc}") from exc
-    rendered = [line + default_ending for line in new_bytes]
-    for address in sorted(old, reverse=True):
-        del lines[address - 1]
-    insert_at = addresses[0] - 1
-    lines[insert_at:insert_at] = rendered
+    # Each pair removes all of its addressed lines and inserts its NEW at
+    # the pair's lowest address. All pairs are computed against the original
+    # file and applied in one pass, so interleaved pairs and size changes
+    # stay safe.
+    removed = set(seen)
+    insert_at = {}
+    for old, new_lines in pairs:
+        try:
+            new_bytes = [line.encode("utf-8") for line in new_lines]
+        except UnicodeEncodeError as exc:
+            raise RweError(
+                f"cannot encode replacement as UTF-8: {exc}"
+            ) from exc
+        insert_at[min(old)] = [line + default_ending for line in new_bytes]
+    result = []
+    for index in range(1, len(lines) + 1):
+        if index in insert_at:
+            result.extend(insert_at[index])
+        if index not in removed:
+            result.append(lines[index - 1])
+    lines = result
 
     # Preserve the original file's final-newline state after edits.
     if lines:
@@ -332,7 +354,7 @@ def _edit_command(path, old_spec, new_spec):
             except OSError:
                 pass
 
-    print(f"Edited {_display_path(path)} ({len(old)} original line addresses)")
+    print(f"Edited {_display_path(path)} ({len(seen)} original line addresses)")
     return 0
 
 
@@ -363,11 +385,11 @@ def _dispatch(arguments):
         return _write_command(operands[0], operands[1])
 
     if command == "edit":
-        if len(operands) != 3:
+        if len(operands) < 3 or (len(operands) - 1) % 2 != 0:
             return _usage_error(
-                "edit requires FILE, OLD, and NEW (three arguments)"
+                "edit requires FILE and one or more OLD NEW pairs"
             )
-        return _edit_command(operands[0], operands[1], operands[2])
+        return _edit_command(operands[0], operands[1:])
 
     return _usage_error(f"unknown command: {command!r}")
 

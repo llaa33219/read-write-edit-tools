@@ -20,7 +20,7 @@ The tool deliberately has a narrow scope:
 - `read` displays text with stable, 1-based hexadecimal line addresses.
 - `write` creates a new file and **refuses to overwrite anything that already
   exists**.
-- `edit` replaces original lines with a whole replacement block, or deletes
+- `edit` replaces original lines with whole replacement blocks, or deletes
   them, after verifying each addressed line's exact current content.
 
 It is not a general-purpose editor, binary-file tool, search tool, merge tool,
@@ -28,10 +28,10 @@ or interactive terminal UI. It does not delete files, append to files,
 create parent directories, or provide pattern-based substitution.
 
 > **The essential `edit` rule:** every address in one `edit` command refers to
-> the file as it existed **before that command started**. The replacement is
-> one whole block inserted at the lowest addressed position, so its size does
-> not change any other address in the same command. The complete example
-> below shows this explicitly.
+> the file as it existed **before that command started**. Each pair's
+> replacement is one whole block inserted at that pair's lowest addressed
+> position, so its size does not change any other address in the same
+> command. The complete example below shows this explicitly.
 
 ## Contents
 
@@ -231,7 +231,7 @@ development.
 ```text
 rwe read FILE [RANGE]
 rwe write FILE CONTENT
-rwe edit FILE OLD NEW
+rwe edit FILE OLD NEW [OLD NEW ...]
 ```
 
 | Command | Purpose | Modifies a file? |
@@ -239,7 +239,7 @@ rwe edit FILE OLD NEW
 | `rwe read FILE` | Print up to 1000 lines with hexadecimal addresses | No |
 | `rwe read FILE RANGE` | Print a single line or inclusive range | No |
 | `rwe write FILE CONTENT` | Create a file containing exactly `CONTENT` | Yes, only if `FILE` does not exist |
-| `rwe edit FILE OLD NEW` | Replace addressed lines from the original file | Yes |
+| `rwe edit FILE OLD NEW [OLD NEW ...]` | Replace addressed lines from the original file | Yes |
 | `rwe --help` or `rwe -h` | Print a short command reference | No |
 | `rwe --version` or `rwe -V` | Print the version | No |
 
@@ -256,9 +256,9 @@ rwe edit FILE OLD NEW
 | `NEW` | The replacement lines as **one shell argument**; `''` deletes the addressed lines |
 
 For `write`, a final argument of exactly `-` reads `CONTENT` from standard
-input. For `edit`, exactly one of `OLD` and `NEW` may be `-`. `read FILE -` is
-**not** standard-input syntax; for `read`, `-` is interpreted as a range and
-is invalid.
+input. For `edit`, at most one argument among all the `OLD` and `NEW`
+arguments may be `-`. `read FILE -` is **not** standard-input syntax; for
+`read`, `-` is interpreted as a range and is invalid.
 
 ### Quick examples
 
@@ -283,6 +283,9 @@ New third line'
 # Replace original line 02 with two lines.
 rwe edit notes.txt '02: Second line' 'Replacement line
 An additional line'
+
+# Replace original lines 01 and 03 as two regions; line 02 stays in place.
+rwe edit notes.txt '01: First line' 'New first line' '03: Third line' 'New third line'
 
 # Re-read after every edit to obtain the new addresses.
 rwe read notes.txt
@@ -675,7 +678,7 @@ The byte count is the encoded content length, not a character count.
 ### Basic form
 
 ```sh
-rwe edit FILE OLD NEW
+rwe edit FILE OLD NEW [OLD NEW ...]
 ```
 
 `OLD` names the original lines to replace. Each of its lines is copied from
@@ -790,7 +793,8 @@ Result:
 
 ### Non-contiguous addresses
 
-Addresses need not be adjacent. Given:
+Addresses need not be adjacent, and separated regions can stay separated.
+Given:
 
 ```text
 01: a
@@ -798,30 +802,103 @@ Addresses need not be adjacent. Given:
 03: c
 ```
 
-this command addresses original lines 1 and 3 and leaves line 2 untouched:
+this command replaces original lines 1 and 3 as two independent regions and
+leaves line 2 untouched in place:
 
 ```sh
-rwe edit notes.txt '01: a
-03: c' 'x
-y'
+rwe edit notes.txt '01: a' 'x' '03: c' 'y'
 ```
 
 The result is:
 
 ```text
 01: x
-02: y
-03: b
+02: b
+03: y
 ```
 
-Original line 2 was not addressed, so it survives; because `NEW` is inserted
-at the lowest addressed position, the untouched middle line ends up after
-the replacement block. With `NEW` as `''` instead, both addressed lines are
-removed and only `b` remains:
+Each pair replaces one region on its own: its `OLD` lines are removed and
+its `NEW` is inserted at that pair's lowest address. The middle line is not
+addressed, so it stays in place. With `NEW` as `''` for both pairs instead,
+both addressed lines are removed and only `b` remains:
 
 ```text
 01: b
 ```
+
+A single `OLD` may still list non-contiguous addresses, for example
+`'01: a\n03: c'`; the lines are then removed together and the one `NEW` is
+inserted at the lowest address, so an untouched middle line ends up after
+the replacement block. Pairs are the way to keep separated regions
+separate.
+
+### Several regions in one command
+
+Each pair replaces one region on its own, so two separated regions can be
+replaced in one command instead of two invocations. Given:
+
+```text
+01: a
+02: b
+03: c
+04: d
+05: e
+06: f
+```
+
+the first pair replaces `01`-`02` with `X`, the second replaces `05`-`06`
+with `Y`, and untouched lines `03`-`04` stay in place:
+
+```sh
+rwe edit notes.txt '01: a
+02: b' 'X' '05: e
+06: f' 'Y'
+```
+
+Result:
+
+```text
+01: X
+02: c
+03: d
+04: Y
+```
+
+The regions may sit anywhere in the file, and each pair's `NEW` has its
+own size. Given:
+
+```text
+01: a
+02: b
+03: keep1
+04: keep2
+05: c
+06: d
+07: f
+```
+
+this command replaces `01`-`02` with `대체` and `05`-`07` with `대체2`:
+
+```sh
+rwe edit f.txt '01: a
+02: b' '대체' '05: c
+06: d
+07: f' '대체2'
+```
+
+Result:
+
+```text
+01: 대체
+02: keep1
+03: keep2
+04: 대체2
+```
+
+All pairs use the same original snapshot, and pair order is irrelevant:
+swapping the two pairs above produces the same result. The pairs may also
+interleave, for example one pair addressing `01` and `05` while another
+addresses `03`.
 
 ### `NEW` terminator semantics
 
@@ -933,12 +1010,13 @@ In `NEW`, all whitespace is literal content; nothing is stripped.
 
 ### Edit from standard input
 
-Exactly one of `OLD` and `NEW` may be `-`, read from standard input:
+At most one argument among all the `OLD` and `NEW` arguments may be `-`,
+read from standard input:
 
 ```sh
-rwe edit notes.txt - <<'EOF'
-01: Replacement from standard input
-03: Another original-line replacement
+rwe edit notes.txt - 'New text' <<'EOF'
+01: First line
+03: Third line
 EOF
 ```
 
@@ -954,23 +1032,26 @@ EOF
 ```
 
 Here `OLD` comes from the here-document, and `NEW` is the single line
-`x = "new"`. Passing `-` for both `OLD` and `NEW` is an error.
+`x = "new"`. Passing `-` for more than one argument is an error.
 
 ### Validation is all-or-nothing before saving
 
 The file is not intentionally changed if any of these conditions occurs:
 
+- The number of `OLD` and `NEW` arguments is odd, so they do not form pairs
+  (a usage error)
 - `OLD` is empty or contains no valid header
 - A line of `OLD` is not of the form `HEX: original content`
 - An address is zero or not hexadecimal
-- An address appears more than once, including aliases such as `1` and `01`
+- An address appears more than once, in one `OLD` or across pairs,
+  including aliases such as `1` and `01`
 - Any address is beyond the original file's last line
-- Any addressed line's content does not exactly match the file (the mis-edit
-  guard)
+- Any addressed line's content does not exactly match the file, in any pair
+  (the mis-edit guard)
 - Any original line is not valid UTF-8
 - `OLD` or `NEW` from standard input is not valid UTF-8
 - The target is not a regular file after resolving symbolic links
-- Both `OLD` and `NEW` are `-`
+- More than one argument is `-` (standard input)
 
 For example, this rejects the **entire** operation rather than applying the
 valid first address:
@@ -990,8 +1071,8 @@ On success, `rwe` prints:
 Edited notes.txt (2 original line addresses)
 ```
 
-The count is the number of distinct original addresses, not the number of
-replacement lines.
+The count is the number of distinct original addresses across all pairs,
+not the number of replacement lines.
 
 ### Migrating from 0.1.x
 
@@ -1000,12 +1081,13 @@ blocks of 0.1.x:
 
 - 0.1.x passed one `EDITS` argument whose blocks looked like
   `01: new content`, and deleted lines with headers such as `02-`.
-- 0.2.0 passes two: `OLD` holds the **verified original lines** copied from
-  `read` (`01: old content`), and `NEW` holds the replacement with no
-  prefixes. Deletion is `NEW` `''`.
+- 0.2.0 passes pairs: `OLD` holds the **verified original lines** copied
+  from `read` (`01: old content`), and `NEW` holds the replacement with no
+  prefixes. Deletion is `NEW` `''`. One pair is the minimum; the same
+  command accepts further `OLD NEW` pairs.
 
 The old form no longer parses: `rwe edit notes.txt '01: text'` fails with a
-usage error because `edit` now requires three arguments.
+usage error because `edit` now requires one or more `OLD NEW` pairs.
 
 ## Input, output, paths, and encoding
 
@@ -1407,8 +1489,8 @@ Suppose the new version is `0.2.0`.
   in 1 MiB binary chunks to determine total width.
 - `write` uses `O_WRONLY | O_CREAT | O_EXCL` for atomic no-overwrite creation.
 - `edit` verifies every `OLD` line against the original file, removes the
-  addressed lines, inserts `NEW` at the lowest addressed position, and saves
-  via a sibling temporary file and `os.replace`.
+  addressed lines, inserts each pair's `NEW` at that pair's lowest
+  address, and saves via a sibling temporary file and `os.replace`.
 - Expected failures use the internal `RweError` exception and produce concise
   English messages rather than tracebacks.
 

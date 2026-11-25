@@ -388,8 +388,98 @@ class EditTests(CliTestCase):
         path = self.write_file("lines.txt", original, binary=True)
         code, _, stderr = self.run_main("edit", str(path), "-", "-")
         self.assertEqual(code, 1)
-        self.assertIn("only one of OLD and NEW", stderr)
+        self.assertIn("only one argument may be '-'", stderr)
         self.assertEqual(path.read_bytes(), original)
+
+    def test_edit_two_separated_pairs(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\nd\ne\nf\n", binary=True)
+        code, stdout, stderr = self.run_main(
+            "edit",
+            str(path),
+            "01: a\n02: b",
+            "X",
+            "05: e\n06: f",
+            "Y",
+        )
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertIn("4 original line addresses", stdout)
+        self.assertEqual(path.read_bytes(), b"X\nc\nd\nY\n")
+
+    def test_edit_two_pairs_both_changing_size(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\nd\n", binary=True)
+        code, _, stderr = self.run_main(
+            "edit",
+            str(path),
+            "01: a\n02: b",
+            "1\n2\n3",
+            "03: c\n04: d",
+            "Z",
+        )
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(path.read_bytes(), b"1\n2\n3\nZ\n")
+
+    def test_edit_interleaved_pairs(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
+        code, _, stderr = self.run_main(
+            "edit", str(path), "01: a\n03: c", "X\nX2", "02: b", ""
+        )
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(path.read_bytes(), b"X\nX2\n")
+
+    def test_edit_pair_order_is_irrelevant(self):
+        first = self.write_file("first.txt", b"a\nb\nc\nd\ne\nf\n", binary=True)
+        second = self.write_file("second.txt", b"a\nb\nc\nd\ne\nf\n", binary=True)
+        self.assertEqual(
+            self.run_main(
+                "edit", str(first), "01: a\n02: b", "X", "05: e\n06: f", "Y"
+            )[0],
+            0,
+        )
+        self.assertEqual(
+            self.run_main(
+                "edit", str(second), "05: e\n06: f", "Y", "01: a\n02: b", "X"
+            )[0],
+            0,
+        )
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+        self.assertEqual(first.read_bytes(), b"X\nc\nd\nY\n")
+
+    def test_edit_rejects_cross_pair_duplicate_address(self):
+        original = b"a\nb\nc\n"
+        path = self.write_file("lines.txt", original, binary=True)
+        code, _, stderr = self.run_main(
+            "edit", str(path), "01: a", "X", "01: a", "Y"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("duplicate edit address", stderr)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_edit_mismatch_in_second_pair_rejects_whole_operation(self):
+        original = b"a\nb\nc\nd\n"
+        path = self.write_file("lines.txt", original, binary=True)
+        code, _, stderr = self.run_main(
+            "edit", str(path), "01: a", "X", "03: WRONG", "Y"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("does not match the given original content", stderr)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_edit_delete_pair_and_replace_pair(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
+        code, _, stderr = self.run_main(
+            "edit", str(path), "02: b", "", "03: c", "Z"
+        )
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(path.read_bytes(), b"a\nZ\n")
+
+    def test_edit_three_pairs(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\nd\ne\n", binary=True)
+        code, stdout, stderr = self.run_main(
+            "edit", str(path), "01: a", "X", "03: c", "Y", "05: e", "Z"
+        )
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertIn("3 original line addresses", stdout)
+        self.assertEqual(path.read_bytes(), b"X\nb\nY\nd\nZ\n")
 
     def test_edit_rejects_invalid_addresses(self):
         path = self.write_file("lines.txt", b"a\nb\n", binary=True)
@@ -481,6 +571,53 @@ class EditTests(CliTestCase):
         self.assertIn("injected failure", stderr)
         self.assertEqual(path.read_bytes(), original)
         self.assertEqual(set(self.root.iterdir()), {path})
+
+    def test_edit_reads_old_of_second_pair_from_standard_input(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
+        code, _, stderr = self.run_main(
+            "edit", str(path), "02: b", "X", "-", "Y", stdin="03: c\n"
+        )
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(path.read_bytes(), b"a\nX\nY\n")
+
+    def test_edit_rejects_two_dashes_across_pairs(self):
+        original = b"a\nb\nc\n"
+        path = self.write_file("lines.txt", original, binary=True)
+        code, _, stderr = self.run_main(
+            "edit", str(path), "-", "X", "02: b", "-"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("only one argument may be '-'", stderr)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_edit_rejects_odd_operand_counts(self):
+        path = self.write_file("lines.txt", b"a\nb\n", binary=True)
+        self.assertEqual(self.run_main("edit", str(path))[0], 2)
+        self.assertEqual(self.run_main("edit", str(path), "01: a")[0], 2)
+        self.assertEqual(
+            self.run_main("edit", str(path), "01: a", "X", "02: b")[0], 2
+        )
+        self.assertEqual(
+            self.run_main("edit", str(path), "01: a", "X", "02: b", "Y")[0],
+            0,
+        )
+        self.assertEqual(path.read_bytes(), b"X\nY\n")
+
+    def test_edit_crlf_with_two_pairs(self):
+        path = self.write_file("crlf.txt", b"a\r\nb\r\nc\r\nd\r\n", binary=True)
+        code, _, stderr = self.run_main(
+            "edit", str(path), "01: a\n02: b", "X", "03: c", "Y"
+        )
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(path.read_bytes(), b"X\r\nY\r\nd\r\n")
+
+    def test_edit_unterminated_last_line_deleted_by_second_pair(self):
+        path = self.write_file("lines.txt", b"a\nb\nc", binary=True)
+        code, _, stderr = self.run_main(
+            "edit", str(path), "02: b", "", "03: c", ""
+        )
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(path.read_bytes(), b"a")
 
 
 class InterfaceTests(CliTestCase):
