@@ -195,6 +195,14 @@ def _parse_old(spec):
         if content.startswith((" ", "\t")):
             content = content[1:]
         edits[address] = content
+    if len(edits) > 1:
+        addresses = sorted(edits)
+        if addresses[-1] - addresses[0] + 1 != len(addresses):
+            raise RweError(
+                "addresses in one OLD must be contiguous; split separated"
+                " regions into OLD NEW pairs (got"
+                f" {', '.join(format(a, 'x') for a in addresses)})"
+            )
     return edits
 
 

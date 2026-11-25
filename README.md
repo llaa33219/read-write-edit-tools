@@ -275,10 +275,10 @@ rwe read notes.txt
 rwe read notes.txt 03
 rwe read notes.txt 01:03
 
-# Replace original lines 01 and 03 in one operation.
+# Replace original lines 01 and 02 in one operation.
 rwe edit notes.txt '01: First line
-03: Third line' 'New first line
-New third line'
+02: Second line' 'New first line
+New second line'
 
 # Replace original line 02 with two lines.
 rwe edit notes.txt '02: Second line' 'Replacement line
@@ -459,12 +459,12 @@ For example, the following edit is also valid and has the same addressing
 semantics:
 
 ```sh
-rwe edit example.txt '04: New third line
-01: New first line' 'Replacement for current original line 04
+rwe edit example.txt '02: Inserted second line
+01: New first line' 'Replacement for current original line 02
 Replacement for current original line 01'
 ```
 
-Here `04` and `01` refer to the result shown immediately above, because this
+Here `02` and `01` refer to the result shown immediately above, because this
 is a new invocation with a new original snapshot.
 
 ## `read`: display numbered content
@@ -826,11 +826,10 @@ both addressed lines are removed and only `b` remains:
 01: b
 ```
 
-A single `OLD` may still list non-contiguous addresses, for example
-`'01: a\n03: c'`; the lines are then removed together and the one `NEW` is
-inserted at the lowest address, so an untouched middle line ends up after
-the replacement block. Pairs are the way to keep separated regions
-separate.
+Non-contiguous addresses in one `OLD` are rejected. The lines in a single
+`OLD` must form one contiguous run, for example `'01: a\n02: b'` but not
+`'01: a\n03: c'`; split separated regions into `OLD` `NEW` pairs instead,
+one pair per region, and each region stays separate.
 
 ### Several regions in one command
 
@@ -942,15 +941,15 @@ All addresses refer to the file as it existed **before the command started**.
 
 ```text
 01: First
-03: Third
+02: Second
 ```
 
 ```text
-03: Third
+02: Second
 01: First
 ```
 
-Both address original lines 1 and 3, and in both cases the result is the
+Both address original lines 1 and 2, and in both cases the result is the
 same. Because the whole block is replaced at once, the size of `NEW` cannot
 shift any other address in the same command. Addresses are not persistent
 IDs: after the command finishes, run `read` again and use its addresses for
@@ -1016,7 +1015,7 @@ read from standard input:
 ```sh
 rwe edit notes.txt - 'New text' <<'EOF'
 01: First line
-03: Third line
+02: Second line
 EOF
 ```
 
@@ -1046,6 +1045,7 @@ The file is not intentionally changed if any of these conditions occurs:
 - An address appears more than once, in one `OLD` or across pairs,
   including aliases such as `1` and `01`
 - Any address is beyond the original file's last line
+- Addresses in one OLD are not contiguous
 - Any addressed line's content does not exactly match the file, in any pair
   (the mis-edit guard)
 - Any original line is not valid UTF-8
@@ -1054,11 +1054,10 @@ The file is not intentionally changed if any of these conditions occurs:
 - More than one argument is `-` (standard input)
 
 For example, this rejects the **entire** operation rather than applying the
-valid first address:
+valid first pair:
 
 ```sh
-rwe edit three-lines.txt '01: First line
-ff: Anything' 'Valid replacement'
+rwe edit three-lines.txt '01: First line' 'Valid replacement' 'ff: Anything' 'X'
 ```
 
 ```text

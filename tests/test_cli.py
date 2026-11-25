@@ -272,36 +272,95 @@ class EditTests(CliTestCase):
     def test_edit_non_contiguous_replacement(self):
         path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
         code, stdout, stderr = self.run_main(
-            "edit", str(path), "01: a\n03: c", "x\ny"
+            "edit", str(path), "01: a", "x", "03: c", "y"
         )
         self.assertEqual((code, stderr), (0, ""))
         self.assertIn("2 original line addresses", stdout)
-        self.assertEqual(path.read_bytes(), b"x\ny\nb\n")
+        self.assertEqual(path.read_bytes(), b"x\nb\ny\n")
 
     def test_edit_non_contiguous_deletion(self):
         path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
-        code, _, stderr = self.run_main("edit", str(path), "01: a\n03: c", "")
+        code, _, stderr = self.run_main(
+            "edit", str(path), "01: a", "", "03: c", ""
+        )
         self.assertEqual((code, stderr), (0, ""))
         self.assertEqual(path.read_bytes(), b"b\n")
 
     def test_edit_non_contiguous_four_line_file(self):
         path = self.write_file("lines.txt", b"a\nb\nc\nd\n", binary=True)
         self.assertEqual(
-            self.run_main("edit", str(path), "01: a\n04: d", "X")[0], 0
+            self.run_main("edit", str(path), "01: a", "X", "04: d", "")[0], 0
         )
         self.assertEqual(path.read_bytes(), b"X\nb\nc\n")
+
+    def test_edit_rejects_non_contiguous_old(self):
+        original = b"a\nb\nc\n"
+        path = self.write_file("lines.txt", original, binary=True)
+        code, stdout, stderr = self.run_main(
+            "edit", str(path), "01: a\n03: c", "x\ny"
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("must be contiguous", stderr)
+        self.assertIn("OLD NEW pairs", stderr)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_edit_rejects_non_contiguous_old_in_second_pair(self):
+        original = b"a\nb\nc\nd\n"
+        path = self.write_file("lines.txt", original, binary=True)
+        code, _, stderr = self.run_main(
+            "edit", str(path), "01: a", "X", "02: b\n04: d", "Y"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("must be contiguous", stderr)
+        self.assertIn("OLD NEW pairs", stderr)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_edit_old_contiguous_two_addresses(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
+        code, stdout, stderr = self.run_main(
+            "edit", str(path), "01: a\n02: b", "X"
+        )
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertIn("2 original line addresses", stdout)
+        self.assertEqual(path.read_bytes(), b"X\nc\n")
+
+    def test_edit_old_contiguous_three_addresses(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
+        code, stdout, stderr = self.run_main(
+            "edit", str(path), "01: a\n02: b\n03: c", "X"
+        )
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertIn("3 original line addresses", stdout)
+        self.assertEqual(path.read_bytes(), b"X\n")
+
+    def test_edit_old_single_address(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
+        code, stdout, stderr = self.run_main("edit", str(path), "02: b", "X")
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertIn("1 original line addresses", stdout)
+        self.assertEqual(path.read_bytes(), b"a\nX\nc\n")
+
+    def test_edit_two_pairs_each_contiguous(self):
+        path = self.write_file("lines.txt", b"a\nb\nc\nd\ne\n", binary=True)
+        code, stdout, stderr = self.run_main(
+            "edit", str(path), "01: a\n02: b", "X", "04: d\n05: e", "Y"
+        )
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertIn("4 original line addresses", stdout)
+        self.assertEqual(path.read_bytes(), b"X\nc\nY\n")
 
     def test_edit_old_line_order_is_irrelevant(self):
         first = self.write_file("first.txt", b"a\nb\nc\n", binary=True)
         second = self.write_file("second.txt", b"a\nb\nc\n", binary=True)
         self.assertEqual(
-            self.run_main("edit", str(first), "03: c\n01: a", "x\ny")[0], 0
+            self.run_main("edit", str(first), "02: b\n01: a", "x\ny")[0], 0
         )
         self.assertEqual(
-            self.run_main("edit", str(second), "01: a\n03: c", "x\ny")[0], 0
+            self.run_main("edit", str(second), "01: a\n02: b", "x\ny")[0], 0
         )
         self.assertEqual(first.read_bytes(), second.read_bytes())
-        self.assertEqual(first.read_bytes(), b"x\ny\nb\n")
+        self.assertEqual(first.read_bytes(), b"x\ny\nc\n")
 
     def test_edit_content_mismatch_rejects_whole_operation(self):
         original = b"a\nb\nc\n"
@@ -317,7 +376,7 @@ class EditTests(CliTestCase):
         original = b"a\nb\nc\nd\n"
         path = self.write_file("lines.txt", original, binary=True)
         code, _, stderr = self.run_main(
-            "edit", str(path), "01: a\n03: nope\n04: d", "X"
+            "edit", str(path), "01: a", "X", "03: nope\n04: d", "Y"
         )
         self.assertEqual(code, 1)
         self.assertIn("line 3 does not match", stderr)
@@ -421,7 +480,7 @@ class EditTests(CliTestCase):
     def test_edit_interleaved_pairs(self):
         path = self.write_file("lines.txt", b"a\nb\nc\n", binary=True)
         code, _, stderr = self.run_main(
-            "edit", str(path), "01: a\n03: c", "X\nX2", "02: b", ""
+            "edit", str(path), "01: a", "X", "03: c", "X2", "02: b", ""
         )
         self.assertEqual((code, stderr), (0, ""))
         self.assertEqual(path.read_bytes(), b"X\nX2\n")
