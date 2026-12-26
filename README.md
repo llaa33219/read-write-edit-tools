@@ -1,3 +1,7 @@
+> **This repository is a mirror.**
+> The original repository is [llaa33219/read-write-edit-tools on GitLab](https://gitlab.com/llaa33219/read-write-edit-tools).
+> Issues, pull requests, and releases are handled there. This copy is synchronised from GitLab automatically, and anything pushed here is overwritten.
+
 # read-write-edit-tools (`rwe`)
 
 `read-write-edit-tools` is a small, fast command-line tool for reading,
