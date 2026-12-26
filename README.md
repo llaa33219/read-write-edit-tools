@@ -1277,9 +1277,7 @@ file to UTF-8 with another tool before using `rwe`.
 ├── pyproject.toml          # Package metadata, dependencies, console scripts
 ├── README.md               # Complete user and developer guide
 ├── LICENSE                 # Apache License 2.0 full text
-├── .github/
-│   └── workflows/
-│       └── publish.yml     # vX.Y.Z tag-triggered PyPI publication
+├── .gitlab-ci.yml          # vX.Y.Z tag-triggered PyPI publication
 ├── src/
 │   └── rwe/
 │       ├── __init__.py     # Package version
@@ -1340,29 +1338,29 @@ An equivalent uv build command is:
 uv build
 ```
 
-### Automated PyPI releases with GitHub Actions
+### Automated PyPI releases with GitLab CI/CD
 
 The distribution published to PyPI is named **`read-write-edit-tools`**.
-Pushing a version tag runs `.github/workflows/publish.yml`, which builds and
-publishes that distribution with
-[PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/). No
-long-lived PyPI API token or password is stored in GitHub Secrets.
+Pushing a `vX.Y.Z` tag to GitLab runs `.gitlab-ci.yml`: it checks the version,
+runs tests, runs `uv build` and the wheel smoke test, and then uploads with
+twine through
+[PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/) using
+the `PYPI_ID_TOKEN` ID token and environment `pypi`. No long-lived PyPI API
+token or password is stored in GitLab CI/CD variables.
 
-The workflow has two jobs:
+The pipeline has two jobs:
 
 1. **`build`** checks out the tag, validates its version, runs the full test
    suite, builds the wheel and source distribution, checks metadata and both
-   installed entry points, and stores the exact distributions as a workflow
-   artifact.
+   installed entry points, and stores the exact distributions as a job
+   artifact in `dist/`.
 2. **`publish`** runs only after `build` succeeds. It downloads those exact
-   artifacts and publishes them to PyPI using GitHub's short-lived OIDC
-   identity. Only this job receives `id-token: write`; the build job has only
-   `contents: read`.
+   artifacts and publishes them to PyPI with `twine upload` using GitLab's
+   short-lived OIDC `PYPI_ID_TOKEN` ID token (audience `pypi`).
 
-The publish job does **not** require a GitHub environment. The optional
-Environment name is left blank both in the workflow and in the PyPI Trusted
-Publisher configuration. The PyPI action generates signed attestations by
-default in the Trusted Publishing flow.
+The publish job uses the GitLab environment `pypi`, which must be named
+`pypi` in the PyPI Trusted Publisher configuration. This pipeline uploads
+with twine and does not generate attestations.
 
 #### One-time repository and PyPI setup
 
@@ -1370,21 +1368,21 @@ Perform these steps before the first tag. They require repository
 administration access and a PyPI account; they cannot be completed by editing
 this repository alone.
 
-1. Use the public repository
-   **[llaa33219/read-write-edit-tools](https://github.com/llaa33219/read-write-edit-tools)**,
-   including `.github/workflows/publish.yml`. No GitHub Environment needs to
-   be created.
+1. Use the public GitLab repository
+   **[llaa33219/read-write-edit-tools](https://gitlab.com/llaa33219/read-write-edit-tools)**,
+   including `.gitlab-ci.yml`. Restrict who can push `v*` tags in GitLab so
+   only release maintainers can trigger a publish.
 
-2. Configure PyPI to trust **this exact repository and workflow filename**.
-   The optional Environment name must be left **blank**:
+2. Configure PyPI to trust **this exact GitLab namespace, project, pipeline
+   file path, and environment name**:
 
    | PyPI Trusted Publisher field | Required value |
    |---|---|
    | PyPI project name | `read-write-edit-tools` |
-   | Owner | `llaa33219` |
-   | Repository name | `read-write-edit-tools` |
-   | Workflow name | `publish.yml` |
-   | Environment name | **Leave blank (optional)** |
+   | Namespace | `llaa33219` |
+   | Project name | `read-write-edit-tools` |
+   | Top-level pipeline file path | `.gitlab-ci.yml` |
+   | Environment name | `pypi` |
 
    For the **first release**, create a **pending publisher** under your PyPI
    account's **Publishing** page. This lets the first successful OIDC upload
@@ -1399,9 +1397,9 @@ this repository alone.
    `read-write-edit-tools` before the first upload, the pending publisher is
    invalidated and ownership must be resolved on PyPI.
 
-3. Do **not** add a PyPI username, password, or API token to the workflow. If
-   your organization prohibits OIDC, use a separately approved secret-based
-   process instead; the supplied workflow intentionally uses Trusted
+3. Do **not** add a PyPI username, password, or API token as a CI/CD variable.
+   If your organization prohibits OIDC, use a separately approved secret-based
+   process instead; the supplied pipeline intentionally uses Trusted
    Publishing.
 
 #### Release a new version
@@ -1439,18 +1437,18 @@ Suppose the new version is `0.2.0`.
    git push origin v0.2.0
    ```
 
-   The workflow accepts only tags matching **`vX.Y.Z`** with numeric `X`, `Y`,
+   The pipeline accepts only tags matching **`vX.Y.Z`** with numeric `X`, `Y`,
    and `Z`, such as `v0.2.0` or `v1.10.3`. Tags such as `0.2.0`, `v0.2`,
    `v0.2.0-rc1`, and arbitrary release names do not match this release
-   workflow.
+   pipeline.
 
-4. GitHub rejects the release before building if the tag's `X.Y.Z` does not
-   exactly equal `[project].version`. Keep `src/rwe/__init__.py` equal too so
-   `rwe --version` reports the same release.
+4. The pipeline rejects the release before building if the tag's `X.Y.Z` does
+   not exactly equal `[project].version`. Keep `src/rwe/__init__.py` equal too
+   so `rwe --version` reports the same release.
 
-5. Watch **GitHub → Actions → Publish to PyPI**. The workflow stops without
-   uploading if tests, version checks, the build, or wheel smoke tests fail.
-   There is no GitHub Environment approval gate in this configuration.
+5. Watch the GitLab pipeline's `build` and `publish` jobs. The pipeline stops
+   without uploading if tests, version checks, the build, or wheel smoke tests
+   fail. There is no environment approval gate in this configuration.
 
 6. After a successful run, verify the published package and both execution
    modes:
@@ -1468,9 +1466,9 @@ Suppose the new version is `0.2.0`.
   create a new tag instead.
 - Deleting or recreating a tag does not retract distributions from PyPI. Use
   PyPI's yanking process when a published release must be discouraged.
-- The workflow uploads distributions to **real PyPI**, not TestPyPI.
-- It does not create a GitHub Release or generate release notes. The GitHub
-  Actions artifact is a temporary handoff between jobs, not the public PyPI
+- The pipeline uploads distributions to **real PyPI**, not TestPyPI.
+- It does not create a GitHub Release or generate release notes. The `dist/`
+  job artifact is a temporary handoff between jobs, not the public PyPI
   download page.
 - Forks and differently named workflows are not trusted by the publisher
   configured for the original repository.

@@ -1,0 +1,105 @@
+# Builds and publishes to PyPI automatically when a `vX.Y.Z` tag is pushed.
+#
+# Setup (one-time, on PyPI):
+#   https://pypi.org/manage/project/read-write-edit-tools/settings/publishing/
+#   Publisher: GitLab CI/CD
+#   Namespace: llaa33219
+#   Project name: read-write-edit-tools
+#   Top-level pipeline file path: .gitlab-ci.yml
+#   Environment name: pypi
+#
+# This uses OIDC trusted publishing (no API token in the project): twine exchanges the
+# `PYPI_ID_TOKEN` ID token for a short-lived PyPI token. Do NOT define TWINE_USERNAME,
+# TWINE_PASSWORD or TWINE_TOKEN as CI/CD variables — twine would use them instead.
+
+stages:
+  - build
+  - deploy
+
+build:
+  stage: build
+  image: ghcr.io/astral-sh/uv:0.12.24-python3.14-trixie-slim
+  variables:
+    UV_LINK_MODE: copy
+  script:
+    - |
+      set -eu
+      uv run --no-project --python 3.14 python - <<'PY'
+      import os
+      import pathlib
+      import re
+      import tomllib
+
+      tag = os.environ["CI_COMMIT_TAG"]
+      if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) is None:
+          raise SystemExit(f"Tag must use vX.Y.Z with numeric components: {tag}")
+
+      tag_version = tag.removeprefix("v")
+      with open("pyproject.toml", "rb") as manifest:
+          package_version = tomllib.load(manifest)["project"]["version"]
+      if tag_version != package_version:
+          raise SystemExit(
+              f"Tag version {tag_version} does not match "
+              f"pyproject.toml version {package_version}"
+          )
+
+      init_source = pathlib.Path("src/rwe/__init__.py").read_text(encoding="utf-8")
+      module_match = re.search(r'^__version__ = "([^"]+)"$', init_source, re.MULTILINE)
+      if module_match is None or module_match.group(1) != package_version:
+          module_version = module_match.group(1) if module_match else "missing"
+          raise SystemExit(
+              f"rwe.__version__ {module_version} does not match "
+              f"pyproject.toml version {package_version}"
+          )
+      print(f"Release version verified everywhere: {tag_version}")
+      PY
+    - PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src uv run --no-project --python 3.14 python -m unittest discover -s tests -v
+    - uv build --clear --python 3.14
+    - |
+      set -eu
+      uv run --no-project --python 3.14 --with dist/*.whl python - <<'PY'
+      import importlib.metadata
+      import os
+      import pathlib
+      import subprocess
+
+      expected = os.environ["CI_COMMIT_TAG"].removeprefix("v")
+      metadata = importlib.metadata.metadata("read-write-edit-tools")
+      assert metadata["Name"] == "read-write-edit-tools"
+      assert metadata["Version"] == expected
+      assert metadata["License-Expression"] == "Apache-2.0"
+      assert "LICENSE" in metadata.get_all("License-File", [])
+
+      for command in ("rwe", "read-write-edit-tools"):
+          result = subprocess.run(
+              [command, "--version"],
+              check=True,
+              capture_output=True,
+              text=True,
+          )
+          assert result.stdout.strip() == expected
+
+      wheel = next(pathlib.Path("dist").glob("*.whl"))
+      print(f"Validated {wheel.name} for {expected}")
+      PY
+  artifacts:
+    paths:
+      - dist/
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/'
+
+publish:
+  stage: deploy
+  image: python:3.12-bookworm
+  dependencies:
+    - build
+  environment:
+    name: pypi
+  id_tokens:
+    PYPI_ID_TOKEN:
+      aud: pypi
+  script:
+    - python -m pip install -U twine
+    - twine upload dist/*
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/'
